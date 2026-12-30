@@ -614,68 +614,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args = positional_args;
     // Arguments may be URIs, absolute paths, or paths relative to the working directory.
-    let resolve_arg = |i: usize| -> (Option<VfsUri>, Option<String>) {
-        let Some(a) = args.get(i) else {
-            return (None, None);
-        };
+    let resolve_arg = |i: usize| -> Option<VfsUri> {
+        let a = args.get(i)?;
+        // Filesystem lookups, including canonicalization, run after window creation.
         let parsed = if a.starts_with('/') || a.contains("://") {
             VfsUri::parse(a)
         } else {
-            let abs = match std::env::current_dir() {
-                Ok(cwd) => cwd.join(a),
-                Err(_) => std::path::PathBuf::from(a),
-            };
-            VfsUri::from_local_path(&std::fs::canonicalize(&abs).unwrap_or(abs))
+            VfsUri::from_local_path(&std::env::current_dir().ok()?.join(a))
         };
-        let uri = match parsed {
-            Ok(u) => u,
-            Err(e) => {
-                eprintln!("gungnir-fm: {a}: {e}");
-                return (None, None);
-            }
-        };
-
-        // If the argument points to a file, open its containing folder and select the file,
-        // matching standard desktop file manager behavior.
-        if uri.scheme() == core_vfs::Scheme::File
-            && let Some(local_path) = uri.to_local_path()
-        {
-            if local_path.is_file() {
-                if let Some(parent) = local_path.parent()
-                    && let Ok(parent_uri) = VfsUri::from_local_path(parent)
-                {
-                    let filename = local_path.file_name().and_then(|n| n.to_str()).map(str::to_owned);
-                    return (Some(parent_uri), filename);
-                }
-            } else if !local_path.exists()
-                && let Some(parent) = local_path.parent()
-                && parent.is_dir()
-                && let Some(requested_name) = local_path.file_name().and_then(|n| n.to_str())
-            {
-                let req_lower = requested_name.to_lowercase();
-                if let Ok(entries) = std::fs::read_dir(parent) {
-                    for entry in entries.flatten() {
-                        let actual_name = entry.file_name();
-                        if actual_name.to_string_lossy().to_lowercase() == req_lower
-                            && let Ok(parent_uri) = VfsUri::from_local_path(parent)
-                        {
-                            return (Some(parent_uri), Some(actual_name.to_string_lossy().into_owned()));
-                        }
-                    }
-                }
-                if local_path.extension().is_some()
-                    && let Ok(parent_uri) = VfsUri::from_local_path(parent)
-                {
-                    return (Some(parent_uri), Some(requested_name.to_owned()));
-                }
-            }
-        }
-
-        (Some(uri), None)
+        parsed.inspect_err(|e| eprintln!("gungnir-fm: {a}: {e}")).ok()
     };
 
-    let (left_arg, left_select) = resolve_arg(0);
-    let (right_arg, right_select) = resolve_arg(1);
+    let left_arg = resolve_arg(0);
+    let right_arg = resolve_arg(1);
+    let explicit_locations =
+        [left_arg.as_ref().and_then(|_| args.first().cloned()), right_arg.as_ref().and_then(|_| args.get(1).cloned())];
 
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -702,8 +655,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cfg = Config {
         left,
         right,
-        left_select,
-        right_select,
         home,
         gungnir_root,
         gungnir_label,
@@ -712,7 +663,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         templates_dir: dirs::template_dir().filter(|path| path != std::path::Path::new(&home_path)),
         session_file: Some(session_file),
         initial_session: Some(initial_session),
-        explicit_locations: [!args.is_empty(), args.len() > 1],
+        explicit_locations,
         desktop_dirs: None,
         trace: std::env::var_os("GUNGNIR_FM_TRACE").is_some(),
     };

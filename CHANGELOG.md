@@ -4,10 +4,13 @@
 
 ### Fixed
 
+- Opening a file or folder from the command line no longer blocks window creation on a stalled filesystem.
+- Session recovery checks directory listing results, including for live local Gungnir paths. It explains fallback, rejects stale replies and survives failed navigation.
+- A failed directory read now reports an error instead of showing an empty folder.
 - Restoring an unresponsive saved folder no longer holds up the window or the other pane. A selected folder that fails its check or misses the two-second deadline opens at Home.
 - Inactive tabs retain their saved paths. A late check cannot redirect a tab after you navigate elsewhere.
 - Directory write-access checks now run in the background. Results for an old location are ignored.
 
 ### Tests
 
-- Added a local SSHFS regression test for startup, independent panes and saved tabs during a stall.
+- Added SSHFS regression tests for startup, failed navigation, directory access and saved tabs during a stall.
