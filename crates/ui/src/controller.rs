@@ -27,7 +27,7 @@ use crate::rows::{self, RowItem};
 mod listing;
 mod transfer_plan;
 
-use listing::{ListingBatch, PaneRows, Tab};
+use listing::{ListingBatch, PaneRows, Startup, Tab};
 use transfer_plan::{TransferPlan, TransferPlanning};
 
 use crate::{Crumb, DialogKind, MountItem, PlaceItem, StatusInfo, TabInfo, TransferRow, TreeRow};
@@ -157,9 +157,14 @@ pub enum Event {
         generation: u64,
         read_only: bool,
     },
-    SavedFolderChecked {
+    ArgumentResolved {
         tab: u64,
-        result: std::io::Result<bool>,
+        generation: u64,
+        result: VfsResult<(VfsUri, Option<String>)>,
+    },
+    StartupTimeout {
+        tab: u64,
+        generation: u64,
     },
     Batch {
         tab: u64,
@@ -297,8 +302,6 @@ pub type MsgTx = mpsc::Sender<Msg>;
 pub struct Config {
     pub left: VfsUri,
     pub right: VfsUri,
-    pub left_select: Option<String>,
-    pub right_select: Option<String>,
     pub home: VfsUri,
     pub gungnir_root: VfsUri,
     pub gungnir_label: String,
@@ -308,7 +311,7 @@ pub struct Config {
     pub session_file: Option<PathBuf>,
     pub initial_session: Option<crate::session::SessionState>,
     /// Explicit arguments should report an inaccessible path rather than restore Home.
-    pub explicit_locations: [bool; 2],
+    pub explicit_locations: [Option<String>; 2],
     /// Explicit desktop settings for embedded/test instances; None uses XDG.
     pub desktop_dirs: Option<crate::desktop::Dirs>,
     pub trace: bool,
@@ -774,7 +777,7 @@ impl Controller {
     #[must_use]
     pub fn new(registry: VfsRegistry, ui: Arc<dyn UiSink>, tx: MsgTx, cfg: Config) -> Self {
         let mut next_tab = 1;
-        let (mut panes, active_pane, dual, show_hidden, sidebar, zoom_level, dark_mode) =
+        let (panes, active_pane, dual, show_hidden, sidebar, zoom_level, dark_mode) =
             if let Some(ref s) = cfg.initial_session {
                 let mut tabs = |pane: usize, state: Option<&crate::session::PaneTabsState>, default: &VfsUri| {
                     let paths = state.map(|p| p.get_paths()).unwrap_or_default();
@@ -782,9 +785,12 @@ impl Controller {
                     for path in paths {
                         let uri = crate::session::saved_location(&path, &cfg.home);
                         let mut tab = Tab::new(next_tab, uri);
-                        tab.check_on_open = !cfg.explicit_locations[pane]
-                            && tab.location != cfg.home
-                            && tab.location.scheme() == Scheme::File;
+                        tab.startup = Startup::for_location(
+                            &tab.location,
+                            &cfg.home,
+                            cfg.explicit_locations[pane].as_deref(),
+                            &registry,
+                        );
                         tabs.push(tab);
                         next_tab += 1;
                     }
@@ -821,14 +827,6 @@ impl Controller {
                 next_tab = 3;
                 (panes, 0, false, false, true, 1.0, true)
             };
-
-        // File arguments still select their basename when preferences are restored.
-        for (pane, selection) in panes.iter_mut().zip([&cfg.left_select, &cfg.right_select]) {
-            if let Some(name) = selection {
-                pane.tab_mut().pending_select = Some(name.clone());
-                pane.tab_mut().selected = [name.clone()].into();
-            }
-        }
 
         let actions = crate::actions::ActionRegistry::load_or_default(cfg.actions_dir.as_deref());
 
@@ -4777,7 +4775,8 @@ impl Controller {
     fn event(&mut self, e: Event) {
         match e {
             Event::AccessChecked { tab, generation, read_only } => self.on_access_checked(tab, generation, read_only),
-            Event::SavedFolderChecked { tab, result } => self.on_saved_folder_checked(tab, result),
+            Event::ArgumentResolved { tab, generation, result } => self.on_argument_resolved(tab, generation, result),
+            Event::StartupTimeout { tab, generation } => self.on_startup_timeout(tab, generation),
             Event::Batch { tab, generation, batch } => self.on_batch(tab, generation, batch),
             Event::ListDone { tab, generation, result, collected, started } => {
                 self.on_list_done(tab, generation, result, collected, started)

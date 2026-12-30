@@ -234,20 +234,6 @@ pub fn saved_location(path: &str, home: &VfsUri) -> VfsUri {
         .unwrap_or_else(|_| home.clone())
 }
 
-/// A FUSE syscall can outlive its deadline. Detach the probe so it cannot
-/// hold up the UI, the controller or runtime shutdown.
-pub async fn check_saved_folder(path: PathBuf) -> std::io::Result<bool> {
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    std::thread::Builder::new().name("session-check".into()).spawn(move || {
-        let _ = tx.send(path.is_dir());
-    })?;
-    match tokio::time::timeout(Duration::from_secs(2), rx).await {
-        Ok(Ok(is_dir)) => Ok(is_dir),
-        Ok(Err(_)) => Err(std::io::Error::other("session worker exited without a result")),
-        Err(_) => Ok(false),
-    }
-}
-
 /// Background session saver that coalesces updates without dropping the latest state.
 #[derive(Clone)]
 pub struct SessionSaver {
@@ -408,12 +394,6 @@ pub(crate) mod tests {
 
         let loaded = load(&session_file).unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(state, loaded);
-    }
-
-    #[tokio::test]
-    async fn fallback_on_inaccessible_path() {
-        let nonexistent = PathBuf::from("/path/that/definitely/does/not/exist_1234567");
-        assert!(matches!(check_saved_folder(nonexistent).await, Ok(false)));
     }
 
     fn sample() -> SessionState {

@@ -6,9 +6,16 @@ binary=${1:-target/release/gungnir-fm}
 server=${SFTP_SERVER:-/usr/lib/ssh/sftp-server}
 test -x "$binary" && test -x "$server" || { echo "Missing binary or sftp-server" >&2; exit 2; }
 if [[ ${GUNGNIR_TEST_XVFB:-} != 1 ]]; then
-    exec env GUNGNIR_TEST_XVFB=1 xvfb-run -a bash "$0" "$binary"
+    exec env GUNGNIR_TEST_XVFB=1 xvfb-run -a bash "$0" "$binary" "${2:-all}"
 fi
 unset WAYLAND_DISPLAY
+mode=${2:-all}
+if [[ $mode == all ]]; then
+    for scenario in restore explicit denied readdir navigation; do
+        bash "$0" "$binary" "$scenario"
+    done
+    exit 0
+fi
 work=$(mktemp -d /tmp/gungnir-restore.XXXXXXXX)
 mount_dir=$work/mount
 export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/data-home XDG_CACHE_HOME=$work/cache
@@ -32,7 +39,13 @@ cleanup() {
     fi
 }
 trap 'cleanup' EXIT
-printf 'exec "%s" -R\n' "$server" > "$work/server"
+if [[ $mode == readdir ]]; then
+    printf 'exec "%s" -R -P readdir\n' "$server" > "$work/server"
+elif [[ $mode == denied ]]; then
+    printf 'exec "%s" -R -P opendir,readdir\n' "$server" > "$work/server"
+else
+    printf 'exec "%s" -R\n' "$server" > "$work/server"
+fi
 touch "$work/data/fixture"
 sshfs -f "fixture:$work/data" "$mount_dir" -o "ro,ssh_command=/usr/bin/bash $work/server,dir_cache=no,attr_timeout=0,entry_timeout=0" &
 fs_pid=$!
@@ -45,8 +58,19 @@ session=$XDG_CONFIG_HOME/gungnir-fm/session.json
 cat > "$session" <<EOF
 {"split_view":true,"primary_pane_tabs":{"paths":["$mount_dir/a","$mount_dir/b","$mount_dir/c","$mount_dir/d","$work/healthy"],"active_index":4},"secondary_pane_tabs":["file://$mount_dir"]}
 EOF
-kill -STOP "$fs_pid"
-"$binary" 2>"$work/trace" &
+args=()
+if [[ $mode == denied || $mode == readdir ]]; then
+    stat -L -- "$mount_dir/." >/dev/null
+    if ls -U -- "$mount_dir" >/dev/null 2>&1; then echo "FAIL listing unexpectedly allowed"; exit 1; fi
+else
+    kill -STOP "$fs_pid"
+fi
+if [[ $mode == explicit ]]; then
+    args=("$mount_dir/a" "$work/healthy")
+elif [[ $mode == navigation ]]; then
+    printf '{"split_view":true,"primary_pane_tabs":["%s/a"],"secondary_pane_tabs":["%s/healthy"]}\n' "$mount_dir" "$work" > "$session"
+fi
+"$binary" "${args[@]}" 2>"$work/trace" &
 app_pid=$!
 # A healthy active tab must load before the other pane's two-second deadline.
 for _ in {1..18}; do
@@ -58,6 +82,27 @@ for _ in {1..18}; do
 done
 grep -Fq "$work/healthy listed" "$work/trace" || { echo "FAIL healthy tab blocked or replaced" >&2; exit 1; }
 xdotool search --onlyvisible --pid "$app_pid" >/dev/null
+if [[ $mode == navigation ]]; then
+    wid=$(xdotool search --onlyvisible --pid "$app_pid" | head -1)
+    xdotool windowfocus "$wid"
+    sleep 0.2
+    xdotool key ctrl+l
+    xdotool type --delay 8 'gungnir:///'
+    xdotool key Return
+fi
+if [[ $mode == explicit ]]; then
+    for _ in {1..35}; do
+        if grep -Fq "timed out" "$work/trace"; then break; fi
+        sleep 0.1
+    done
+    grep -Fq "timed out" "$work/trace"
+    kill -TERM "$app_pid"
+    wait "$app_pid"
+    unset app_pid
+    grep -Fq "file://$mount_dir/a" "$session"
+    echo 'PASS explicit stall reported and requested path retained'
+    exit 0
+fi
 for _ in {1..35}; do
     if grep -Fq "$HOME listed" "$work/trace"; then break; fi
     sleep 0.1
@@ -66,7 +111,13 @@ grep -Fq "$HOME listed" "$work/trace" || { echo "FAIL stalled pane did not fall 
 kill -TERM "$app_pid"
 wait "$app_pid"
 unset app_pid
+if [[ $mode == navigation ]]; then
+    grep -Fq "navigation failed: no backend handles" "$work/trace"
+    grep -Fq "file://$HOME" "$session"
+    echo 'PASS failed navigation did not discard pending restoration'
+    exit 0
+fi
 for folder in "$work/healthy" "$mount_dir"/{a,b,c,d} "$HOME"; do
     grep -Fq "\"file://$folder\"" "$session" || { echo "FAIL incorrect saved tab $folder" >&2; exit 1; }
 done
-echo 'PASS healthy tab opened promptly, stalled pane fell back, inactive paths preserved'
+echo "PASS $mode: healthy tab opened promptly, failed pane fell back, inactive paths preserved"

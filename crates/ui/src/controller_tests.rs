@@ -88,8 +88,6 @@ fn start_on_runtime(
     let mut cfg = Config {
         left: uri(left),
         right: uri(right),
-        left_select: None,
-        right_select: None,
         home: uri("/"),
         gungnir_root: uri("gungnir://odin/"),
         gungnir_label: "TEST".into(),
@@ -98,7 +96,7 @@ fn start_on_runtime(
         templates_dir: None,
         session_file: None,
         initial_session: None,
-        explicit_locations: [false; 2],
+        explicit_locations: [None, None],
         desktop_dirs: Some(desktop_dirs),
         trace: false,
     };
@@ -2181,8 +2179,9 @@ fn startup_preferences_do_not_erase_the_file_argument_selection() {
     std::fs::write(d.join("chosen.txt"), b"chosen").unwrap();
     let location = VfsUri::from_local_path(&d).unwrap();
     let h = start_configured(d.to_str().unwrap(), d.to_str().unwrap(), MockConfig::default(), true, |cfg| {
-        cfg.left_select = Some("chosen.txt".into());
-        cfg.initial_session = Some(crate::session::startup_state(None, &location, &location, true, false));
+        let file = location.join("chosen.txt").unwrap();
+        cfg.explicit_locations[0] = Some(file.to_uri_string());
+        cfg.initial_session = Some(crate::session::startup_state(None, &file, &location, true, false));
     });
     let updates = h.until(Duration::from_secs(3), |u| full_rows(u, 0, 2));
     let rows = updates
@@ -2437,7 +2436,7 @@ fn inaccessible_explicit_location_is_reported_without_redirecting_home() {
     let right = VfsUri::from_local_path(&d).unwrap();
     let h = start_configured(missing.to_str().unwrap(), d.to_str().unwrap(), MockConfig::default(), true, |cfg| {
         cfg.initial_session = Some(crate::session::startup_state(None, &requested, &right, true, false));
-        cfg.explicit_locations = [true; 2];
+        cfg.explicit_locations[0] = Some(requested.to_uri_string());
     });
     h.until(Duration::from_secs(3), |u| matches!(u, Update::Pane { pane: 0, view } if view.location==missing.display().to_string() && !view.error.is_empty()));
     assert!(!missing.exists());

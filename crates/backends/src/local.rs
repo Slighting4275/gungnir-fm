@@ -150,9 +150,11 @@ fn list_blocking(
         send(batch, skipped)
     };
 
-    let mut rd = rd.filter_map(Result::ok);
+    // A server may allow OPENDIR but reject READDIR. Never report that
+    // failure as an empty folder or a successfully completed partial list.
+    let mut rd = rd.map(|entry| entry.map_err(io_err("readdir", path)));
     // First batch inline: on screen as soon as possible.
-    let first: Vec<DirEntry> = rd.by_ref().take(opts.first_batch.max(1)).collect();
+    let first = rd.by_ref().take(opts.first_batch.max(1)).collect::<VfsResult<Vec<_>>>()?;
     let more = first.len() == opts.first_batch.max(1);
     stat_chunk(first)?;
     if !more {
@@ -182,7 +184,7 @@ fn list_blocking(
         let mut chunk = Vec::with_capacity(opts.batch);
         let mut feed = || -> VfsResult<()> {
             for de in rd.by_ref() {
-                chunk.push(de);
+                chunk.push(de?);
                 if chunk.len() >= opts.batch.max(1) {
                     if cancel.is_cancelled() {
                         return Err(VfsError::Cancelled);
