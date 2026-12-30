@@ -5,6 +5,8 @@ It provides Nemo-style navigation and everyday file actions, adaptive dark and l
 
 Source repository & issue tracker: [https://gitlab.com/exalted6165/gungnir-fm](https://gitlab.com/exalted6165/gungnir-fm).
 
+[Session recovery and SSHFS troubleshooting](WIKI.md) · [Changelog](CHANGELOG.md)
+
 | **Dark Mode (Original)** | **Light Mode** |
 | :---: | :---: |
 | [![Gungnir FM - Dark Mode](docs/gungnir-fm.png)](docs/gungnir-fm.png) | [![Gungnir FM - Light Mode](docs/gungnir-fm-light.png)](docs/gungnir-fm-light.png) |
@@ -661,7 +663,7 @@ Gungnir FM includes an enterprise-grade, multi-format lossless compression subsy
 - **Automatic State Saving**: Debounced auto-save (500 ms) to `~/.config/gungnir-fm/session.json`; rapid updates retain the newest snapshot. Closing the window waits for a final save, and save errors are reported to stderr.
 - **Atomic Writes**: Exclusively creates private temporary files, syncs their contents, and atomically replaces the session file. Failed writes clean up their temporary file; a failed save can be retried.
 - **Persisted State**: Window size and maximized state, dark/light theme mode, active pane, split view toggle, open tabs per pane, list/compact/grid view, preview zoom level, hidden file visibility (`Ctrl+H`), and sidebar state (`F9`).
-- **Safe Recovery**: Automatically restores open tabs and paths on restart, safely falling back to the user's home directory if any saved path is unmounted or inaccessible. Opening explicit paths keeps the saved theme, view mode, zoom, hidden-file and sidebar preferences. Supplying both left and right paths shows both panes; a file argument selects that file in its parent folder. An inaccessible explicit path reports an error for that path.
+- **Safe Recovery**: Gungnir opens the window while it checks the active saved folders in the background. Each pane can load independently. Inactive tabs keep their saved paths until selected. A missing folder or a check that takes longer than two seconds opens at Home. If Gungnir cannot start the check, it reports the error and keeps the tab's path. Opening explicit paths keeps the saved theme, view mode, zoom, hidden-file and sidebar preferences. Supplying both left and right paths shows both panes. A file argument selects that file in its parent folder. An inaccessible explicit path reports an error for that path.
 
 ### 🔌 Removable Drives & Desktop Integration
 - **Removable Media**: D-Bus and `udisks2` integration displaying removable storage drives, partitions, and mount states in the sidebar.

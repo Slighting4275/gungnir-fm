@@ -98,7 +98,7 @@ fn start_on_runtime(
         templates_dir: None,
         session_file: None,
         initial_session: None,
-        explicit_locations: false,
+        explicit_locations: [false; 2],
         desktop_dirs: Some(desktop_dirs),
         trace: false,
     };
@@ -506,14 +506,30 @@ fn session_persistence_and_safe_recovery() {
     assert!(loaded.show_hidden);
     assert_eq!(loaded.zoom_level, 1.25);
 
-    // Verify safe fallback: inaccessible path falls back to home_uri
-    let paths = loaded.primary_pane_tabs.get_paths();
-    let recovered_0 = crate::session::resolve_path_with_fallback(&paths[0], &home_uri);
-    let recovered_1 = crate::session::resolve_path_with_fallback(&paths[1], &home_uri);
-
-    let expected_0 = VfsUri::from_local_path(&valid_tab).unwrap_or_else(|e| panic!("{e}"));
-    assert_eq!(recovered_0, expected_0);
-    assert_eq!(recovered_1, home_uri, "Inaccessible path cleanly fell back to home");
+    let mut initial = loaded;
+    initial.secondary_pane_tabs =
+        Some(crate::session::PaneTabsState::new(vec!["/nonexistent/inaccessible/path_12345".into()], 0));
+    let h = start_configured(
+        &home_dir.to_string_lossy(),
+        &home_dir.to_string_lossy(),
+        MockConfig::instant(),
+        true,
+        |cfg| {
+            cfg.home = home_uri.clone();
+            cfg.initial_session = Some(initial);
+            cfg.session_file = Some(session_file.clone());
+        },
+    );
+    h.until(
+        Duration::from_secs(5),
+        |u| matches!(u, Update::Pane { pane: 1, view } if view.location == home_dir.to_string_lossy()),
+    );
+    h.send(Command::Quit);
+    h.until(Duration::from_secs(5), |u| matches!(u, Update::Quit));
+    let saved = crate::session::load(&session_file).unwrap();
+    assert_eq!(saved.primary_pane_tabs.get_paths()[0], VfsUri::from_local_path(&valid_tab).unwrap().to_uri_string());
+    assert_eq!(saved.secondary_pane_tabs.unwrap().get_paths(), [home_uri.to_uri_string()]);
+    drop(h);
 
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -2421,7 +2437,7 @@ fn inaccessible_explicit_location_is_reported_without_redirecting_home() {
     let right = VfsUri::from_local_path(&d).unwrap();
     let h = start_configured(missing.to_str().unwrap(), d.to_str().unwrap(), MockConfig::default(), true, |cfg| {
         cfg.initial_session = Some(crate::session::startup_state(None, &requested, &right, true, false));
-        cfg.explicit_locations = true;
+        cfg.explicit_locations = [true; 2];
     });
     h.until(Duration::from_secs(3), |u| matches!(u, Update::Pane { pane: 0, view } if view.location==missing.display().to_string() && !view.error.is_empty()));
     assert!(!missing.exists());

@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Linux integration test. Requires SSHFS, OpenSSH's sftp-server, Xvfb and xdotool.
+# Serve only a temporary directory locally. No SSH connection is made.
+set -eu
+binary=${1:-target/release/gungnir-fm}
+server=${SFTP_SERVER:-/usr/lib/ssh/sftp-server}
+test -x "$binary" && test -x "$server" || { echo "Missing binary or sftp-server" >&2; exit 2; }
+if [[ ${GUNGNIR_TEST_XVFB:-} != 1 ]]; then
+    exec env GUNGNIR_TEST_XVFB=1 xvfb-run -a bash "$0" "$binary"
+fi
+unset WAYLAND_DISPLAY
+work=$(mktemp -d /tmp/gungnir-restore.XXXXXXXX)
+mount_dir=$work/mount
+export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/data-home XDG_CACHE_HOME=$work/cache
+export GUNGNIR_THUMBNAIL_CACHE_DIR=$work/thumbnails GUNGNIR_FORCE_NO_UPDATE=1 GUNGNIR_FM_BACKEND=off GUNGNIR_FM_TRACE=1
+mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$work/healthy" "$work/data"/{a,b,c,d}
+mkdir -p "$mount_dir" "$work/data" "$XDG_CONFIG_HOME/gungnir-fm"
+# shellcheck disable=SC2329 # Invoked by the EXIT trap.
+cleanup() {
+    if [[ -n ${fs_pid:-} ]]; then
+        kill -CONT "$fs_pid" 2>/dev/null || true
+        fusermount3 -uz "$mount_dir" 2>/dev/null || true
+        kill "$fs_pid" 2>/dev/null || true
+        wait "$fs_pid" || true
+    fi
+    if [[ -n ${app_pid:-} ]]; then
+        kill "$app_pid" 2>/dev/null || true
+        wait "$app_pid" || true
+    fi
+    if ! mountpoint -q "$mount_dir"; then
+        find "$work" -xdev -depth -delete
+    fi
+}
+trap 'cleanup' EXIT
+printf 'exec "%s" -R\n' "$server" > "$work/server"
+touch "$work/data/fixture"
+sshfs -f "fixture:$work/data" "$mount_dir" -o "ro,ssh_command=/usr/bin/bash $work/server,dir_cache=no,attr_timeout=0,entry_timeout=0" &
+fs_pid=$!
+for _ in {1..50}; do
+    if [[ -f $mount_dir/fixture ]]; then break; fi
+    sleep 0.1
+done
+test -f "$mount_dir/fixture"
+session=$XDG_CONFIG_HOME/gungnir-fm/session.json
+cat > "$session" <<EOF
+{"split_view":true,"primary_pane_tabs":{"paths":["$mount_dir/a","$mount_dir/b","$mount_dir/c","$mount_dir/d","$work/healthy"],"active_index":4},"secondary_pane_tabs":["file://$mount_dir"]}
+EOF
+kill -STOP "$fs_pid"
+"$binary" 2>"$work/trace" &
+app_pid=$!
+# A healthy active tab must load before the other pane's two-second deadline.
+for _ in {1..18}; do
+    if xdotool search --onlyvisible --pid "$app_pid" >/dev/null &&
+        grep -Fq "$work/healthy listed" "$work/trace"; then
+        break
+    fi
+    sleep 0.1
+done
+grep -Fq "$work/healthy listed" "$work/trace" || { echo "FAIL healthy tab blocked or replaced" >&2; exit 1; }
+xdotool search --onlyvisible --pid "$app_pid" >/dev/null
+for _ in {1..35}; do
+    if grep -Fq "$HOME listed" "$work/trace"; then break; fi
+    sleep 0.1
+done
+grep -Fq "$HOME listed" "$work/trace" || { echo "FAIL stalled pane did not fall back" >&2; exit 1; }
+kill -TERM "$app_pid"
+wait "$app_pid"
+unset app_pid
+for folder in "$work/healthy" "$mount_dir"/{a,b,c,d} "$HOME"; do
+    grep -Fq "\"file://$folder\"" "$session" || { echo "FAIL incorrect saved tab $folder" >&2; exit 1; }
+done
+echo 'PASS healthy tab opened promptly, stalled pane fell back, inactive paths preserved'

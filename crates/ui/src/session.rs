@@ -228,31 +228,24 @@ pub fn load(path: &Path) -> std::io::Result<SessionState> {
     serde_json::from_str(&data).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-/// Resolve a saved path or URI safely, falling back to `home` if nonexistent or inaccessible.
-#[must_use]
-pub fn resolve_path_with_fallback(path_str: &str, home: &VfsUri) -> VfsUri {
-    if path_str.contains("://") {
-        if let Ok(uri) = VfsUri::parse(path_str) {
-            if uri.scheme() == core_vfs::Scheme::File {
-                if let Some(p) = uri.to_local_path()
-                    && p.is_dir()
-                {
-                    return uri;
-                }
-            } else {
-                // Gungnir or other virtual backends handle remote states gracefully
-                return uri;
-            }
-        }
-    } else {
-        let p = Path::new(path_str);
-        if p.is_dir()
-            && let Ok(uri) = VfsUri::from_local_path(p)
-        {
-            return uri;
-        }
+/// Parse without touching a potentially unavailable filesystem.
+pub fn saved_location(path: &str, home: &VfsUri) -> VfsUri {
+    if path.starts_with('/') { VfsUri::from_local_path(Path::new(path)) } else { VfsUri::parse(path) }
+        .unwrap_or_else(|_| home.clone())
+}
+
+/// A FUSE syscall can outlive its deadline. Detach the probe so it cannot
+/// hold up the UI, the controller or runtime shutdown.
+pub async fn check_saved_folder(path: PathBuf) -> std::io::Result<bool> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new().name("session-check".into()).spawn(move || {
+        let _ = tx.send(path.is_dir());
+    })?;
+    match tokio::time::timeout(Duration::from_secs(2), rx).await {
+        Ok(Ok(is_dir)) => Ok(is_dir),
+        Ok(Err(_)) => Err(std::io::Error::other("session worker exited without a result")),
+        Err(_) => Ok(false),
     }
-    home.clone()
 }
 
 /// Background session saver that coalesces updates without dropping the latest state.
@@ -417,12 +410,10 @@ pub(crate) mod tests {
         assert_eq!(state, loaded);
     }
 
-    #[test]
-    fn fallback_on_inaccessible_path() {
-        let home = VfsUri::from_local_path(Path::new("/tmp")).unwrap_or_else(|_| panic!("home"));
-        let nonexistent = "/path/that/definitely/does/not/exist_1234567";
-        let resolved = resolve_path_with_fallback(nonexistent, &home);
-        assert_eq!(resolved, home);
+    #[tokio::test]
+    async fn fallback_on_inaccessible_path() {
+        let nonexistent = PathBuf::from("/path/that/definitely/does/not/exist_1234567");
+        assert!(matches!(check_saved_folder(nonexistent).await, Ok(false)));
     }
 
     fn sample() -> SessionState {

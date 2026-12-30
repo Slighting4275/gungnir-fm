@@ -685,29 +685,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_file = config_dir.join("gungnir-fm/session.json");
     let saved_session = crate::session::load(&session_file).ok();
 
-    let left = left_arg.unwrap_or_else(|| {
-        saved_session
-            .as_ref()
-            .and_then(|s| {
-                let paths = s.primary_pane_tabs.get_paths();
-                let active = s.primary_pane_tabs.get_active_index();
-                paths.get(active).cloned().or_else(|| paths.first().cloned())
-            })
-            .map(|p| crate::session::resolve_path_with_fallback(&p, &home))
-            .unwrap_or_else(|| home.clone())
-    });
-    let right = right_arg.unwrap_or_else(|| {
-        saved_session
-            .as_ref()
-            .and_then(|s| s.secondary_pane_tabs.as_ref())
-            .and_then(|s| {
-                let paths = s.get_paths();
-                let active = s.get_active_index();
-                paths.get(active).cloned().or_else(|| paths.first().cloned())
-            })
-            .map(|p| crate::session::resolve_path_with_fallback(&p, &home))
-            .unwrap_or(right_default)
-    });
+    // With no arguments the controller restores all saved tabs together.
+    // Only explicit launches can need a saved location for an omitted pane.
+    let saved = saved_session.as_ref().filter(|_| !args.is_empty());
+    let active_location = |pane: &crate::session::PaneTabsState| {
+        let paths = pane.get_paths();
+        paths.get(pane.get_active_index()).or_else(|| paths.first()).map(|p| crate::session::saved_location(p, &home))
+    };
+    let left =
+        left_arg.or_else(|| saved.and_then(|s| active_location(&s.primary_pane_tabs))).unwrap_or_else(|| home.clone());
+    let right = right_arg
+        .or_else(|| saved.and_then(|s| s.secondary_pane_tabs.as_ref()).and_then(active_location))
+        .unwrap_or(right_default);
     let initial_session =
         crate::session::startup_state(saved_session.clone(), &left, &right, !args.is_empty(), args.len() > 1);
     let cfg = Config {
@@ -723,7 +712,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         templates_dir: dirs::template_dir().filter(|path| path != std::path::Path::new(&home_path)),
         session_file: Some(session_file),
         initial_session: Some(initial_session),
-        explicit_locations: !args.is_empty(),
+        explicit_locations: [!args.is_empty(), args.len() > 1],
         desktop_dirs: None,
         trace: std::env::var_os("GUNGNIR_FM_TRACE").is_some(),
     };

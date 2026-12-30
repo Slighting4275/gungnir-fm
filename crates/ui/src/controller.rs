@@ -152,6 +152,15 @@ pub enum Command {
 /// Results of background work.
 #[derive(Debug)]
 pub enum Event {
+    AccessChecked {
+        tab: u64,
+        generation: u64,
+        read_only: bool,
+    },
+    SavedFolderChecked {
+        tab: u64,
+        result: std::io::Result<bool>,
+    },
     Batch {
         tab: u64,
         generation: u64,
@@ -299,7 +308,7 @@ pub struct Config {
     pub session_file: Option<PathBuf>,
     pub initial_session: Option<crate::session::SessionState>,
     /// Explicit arguments should report an inaccessible path rather than restore Home.
-    pub explicit_locations: bool,
+    pub explicit_locations: [bool; 2],
     /// Explicit desktop settings for embedded/test instances; None uses XDG.
     pub desktop_dirs: Option<crate::desktop::Dirs>,
     pub trace: bool,
@@ -767,54 +776,27 @@ impl Controller {
         let mut next_tab = 1;
         let (mut panes, active_pane, dual, show_hidden, sidebar, zoom_level, dark_mode) =
             if let Some(ref s) = cfg.initial_session {
-                let p0_paths = s.primary_pane_tabs.get_paths();
-                let p0_tabs: Vec<Tab> = if p0_paths.is_empty() {
-                    let id = next_tab;
-                    next_tab += 1;
-                    vec![Tab::new(id, cfg.left.clone())]
-                } else {
-                    p0_paths
-                        .into_iter()
-                        .map(|p| {
-                            let id = next_tab;
-                            next_tab += 1;
-                            let uri = if cfg.explicit_locations {
-                                VfsUri::parse(&p).unwrap_or_else(|_| cfg.home.clone())
-                            } else {
-                                crate::session::resolve_path_with_fallback(&p, &cfg.home)
-                            };
-                            Tab::new(id, uri)
-                        })
-                        .collect()
-                };
-                let p0_active = s.primary_pane_tabs.get_active_index().min(p0_tabs.len().saturating_sub(1));
-
-                let p1_tabs: Vec<Tab> = if let Some(ref sec) = s.secondary_pane_tabs {
-                    let p1_paths = sec.get_paths();
-                    if p1_paths.is_empty() {
-                        let id = next_tab;
+                let mut tabs = |pane: usize, state: Option<&crate::session::PaneTabsState>, default: &VfsUri| {
+                    let paths = state.map(|p| p.get_paths()).unwrap_or_default();
+                    let mut tabs = Vec::new();
+                    for path in paths {
+                        let uri = crate::session::saved_location(&path, &cfg.home);
+                        let mut tab = Tab::new(next_tab, uri);
+                        tab.check_on_open = !cfg.explicit_locations[pane]
+                            && tab.location != cfg.home
+                            && tab.location.scheme() == Scheme::File;
+                        tabs.push(tab);
                         next_tab += 1;
-                        vec![Tab::new(id, cfg.right.clone())]
-                    } else {
-                        p1_paths
-                            .into_iter()
-                            .map(|p| {
-                                let id = next_tab;
-                                next_tab += 1;
-                                let uri = if cfg.explicit_locations {
-                                    VfsUri::parse(&p).unwrap_or_else(|_| cfg.home.clone())
-                                } else {
-                                    crate::session::resolve_path_with_fallback(&p, &cfg.home)
-                                };
-                                Tab::new(id, uri)
-                            })
-                            .collect()
                     }
-                } else {
-                    let id = next_tab;
-                    next_tab += 1;
-                    vec![Tab::new(id, cfg.right.clone())]
+                    if tabs.is_empty() {
+                        tabs.push(Tab::new(next_tab, default.clone()));
+                        next_tab += 1;
+                    }
+                    tabs
                 };
+                let p0_tabs = tabs(0, Some(&s.primary_pane_tabs), &cfg.left);
+                let p1_tabs = tabs(1, s.secondary_pane_tabs.as_ref(), &cfg.right);
+                let p0_active = s.primary_pane_tabs.get_active_index().min(p0_tabs.len().saturating_sub(1));
                 let p1_active = s
                     .secondary_pane_tabs
                     .as_ref()
@@ -1096,23 +1078,7 @@ impl Controller {
             cursor: i32::try_from(t.cursor).unwrap_or(0),
             is_trash: t.location.scheme() == Scheme::Trash,
             is_recent: t.location.scheme() == Scheme::Recent,
-            is_read_only: if matches!(t.location.scheme(), Scheme::Trash | Scheme::Recent) {
-                false
-            } else if let Some(local_p) = t.location.to_local_path() {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::ffi::OsStrExt;
-                    std::ffi::CString::new(local_p.as_os_str().as_bytes())
-                        .map(|c| unsafe { libc::access(c.as_ptr(), libc::W_OK) != 0 })
-                        .unwrap_or(false)
-                }
-                #[cfg(not(unix))]
-                {
-                    false
-                }
-            } else {
-                false
-            },
+            is_read_only: t.read_only,
             selected_count: i32::try_from(t.selected.len()).unwrap_or(0),
             has_clipboard: self.clipboard.is_some() || crate::clipboard::available(),
         };
@@ -4810,6 +4776,8 @@ impl Controller {
 
     fn event(&mut self, e: Event) {
         match e {
+            Event::AccessChecked { tab, generation, read_only } => self.on_access_checked(tab, generation, read_only),
+            Event::SavedFolderChecked { tab, result } => self.on_saved_folder_checked(tab, result),
             Event::Batch { tab, generation, batch } => self.on_batch(tab, generation, batch),
             Event::ListDone { tab, generation, result, collected, started } => {
                 self.on_list_done(tab, generation, result, collected, started)

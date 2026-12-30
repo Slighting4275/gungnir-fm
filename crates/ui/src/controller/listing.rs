@@ -58,6 +58,8 @@ struct FolderWatch {
 pub(super) struct Tab {
     pub(super) id: u64,
     pub(super) location: VfsUri,
+    pub(super) check_on_open: bool,
+    pub(super) read_only: bool,
     pub(super) back: Vec<VfsUri>,
     pub(super) forward: Vec<VfsUri>,
     /// Arrival order; never reordered (sorting produces `order`).
@@ -96,6 +98,8 @@ impl Tab {
         Self {
             id,
             location,
+            check_on_open: false,
+            read_only: false,
             back: Vec::new(),
             forward: Vec::new(),
             entries: Arc::new(Vec::new()),
@@ -254,12 +258,66 @@ impl Controller {
         self.panes[pane].tab().id == id
     }
 
+    pub(super) fn on_saved_folder_checked(&mut self, tab: u64, result: std::io::Result<bool>) {
+        let Some((pane, idx)) = self.tab_position(tab) else { return };
+        let active = self.is_active_tab(pane, tab);
+        let t = &mut self.panes[pane].tabs[idx];
+        // Navigation clears check_on_open before starting the next load.
+        if !t.check_on_open || !t.loading {
+            return;
+        }
+        t.loading = false;
+        let available = match result {
+            Ok(available) => available,
+            Err(error) => {
+                let message = format!("Could not check saved folder {}: {error}", t.location);
+                eprintln!("gungnir-fm: {message}");
+                t.error.clone_from(&message);
+                self.push_pane(pane);
+                self.say(message, true);
+                return;
+            }
+        };
+        if !active {
+            // Recheck on selection. A timeout while hidden must not overwrite a tab.
+            self.push_pane(pane);
+            return;
+        }
+        t.check_on_open = false;
+        let location = if available { t.location.clone() } else { self.cfg.home.clone() };
+        self.load(pane, location, false);
+        if !available {
+            self.push_places();
+            self.trigger_save_session();
+        }
+    }
+
     /// Load `location` into the active tab of `pane`. `silent` keeps the current rows
     /// on screen until the new listing is complete (reloads after changes).
     pub(super) fn load(&mut self, pane: usize, location: VfsUri, silent: bool) {
         if !silent && self.renaming.as_ref().is_some_and(|edit| edit.pane == pane) {
             self.cancel_rename();
         }
+        let t = self.panes[pane].tab_mut();
+        if t.check_on_open
+            && t.location == location
+            && let Some(path) = location.to_local_path()
+        {
+            let tab = t.id;
+            if !t.loading {
+                t.loading = true;
+                let tx = self.tx.clone();
+                tokio::spawn(async move {
+                    let result = crate::session::check_saved_folder(path).await;
+                    let _ = tx.send(Msg::Ev(Event::SavedFolderChecked { tab, result })).await;
+                });
+            }
+            self.publish_rows(pane, Some(tab), Vec::new());
+            self.push_pane(pane);
+            self.push_status();
+            return;
+        }
+        t.check_on_open = false;
         let provider = match self.registry.resolve(&location) {
             Ok(p) => p,
             Err(e) => {
@@ -287,6 +345,7 @@ impl Controller {
         t.error.clear();
         t.backend = Some(provider.kind());
         if !same_place {
+            t.read_only = false;
             t.pending_rename = None;
             t.stop_watch();
             t.volume = None;
@@ -306,6 +365,18 @@ impl Controller {
         self.push_pane(pane);
         self.push_status();
 
+        // Even access(W_OK) can block indefinitely on a network mount.
+        #[cfg(unix)]
+        if let Some(path) = location.to_local_path() {
+            let tx = tx.clone();
+            tokio::task::spawn_blocking(move || {
+                use std::os::unix::ffi::OsStrExt;
+                let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return };
+                // SAFETY: name is NUL terminated and live for the entire call.
+                let read_only = unsafe { libc::access(name.as_ptr(), libc::W_OK) != 0 };
+                let _ = tx.blocking_send(Msg::Ev(Event::AccessChecked { tab, generation, read_only }));
+            });
+        }
         let watcher = self.start_watch(pane, tab);
         let started = Instant::now();
         tokio::spawn(async move {
@@ -649,6 +720,17 @@ impl Controller {
         } else {
             let location = self.panes[pane].tab().location.clone();
             self.load(pane, location, true);
+        }
+    }
+
+    pub(super) fn on_access_checked(&mut self, tab: u64, generation: u64, read_only: bool) {
+        let Some((pane, index)) = self.tab_position(tab) else { return };
+        let t = &mut self.panes[pane].tabs[index];
+        if t.load_gen == generation && t.read_only != read_only {
+            t.read_only = read_only;
+            if self.is_active_tab(pane, tab) {
+                self.push_pane(pane);
+            }
         }
     }
 
