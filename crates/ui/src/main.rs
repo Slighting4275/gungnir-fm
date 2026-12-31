@@ -612,23 +612,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let args = positional_args;
-    // Arguments may be URIs, absolute paths, or paths relative to the working directory.
-    let resolve_arg = |i: usize| -> Option<VfsUri> {
-        let a = args.get(i)?;
-        // Filesystem lookups, including canonicalization, run after window creation.
-        let parsed = if a.starts_with('/') || a.contains("://") {
-            VfsUri::parse(a)
-        } else {
-            VfsUri::from_local_path(&std::env::current_dir().ok()?.join(a))
-        };
-        parsed.inspect_err(|e| eprintln!("gungnir-fm: {a}: {e}")).ok()
-    };
-
-    let left_arg = resolve_arg(0);
-    let right_arg = resolve_arg(1);
-    let explicit_locations =
-        [left_arg.as_ref().and_then(|_| args.first().cloned()), right_arg.as_ref().and_then(|_| args.get(1).cloned())];
+    let explicit_locations = std::array::from_fn(|i| {
+        let arg = positional_args.get(i)?;
+        session::LaunchArgument::parse(arg).inspect_err(|e| eprintln!("gungnir-fm: {arg}: {e}")).ok()
+    });
 
     let config_dir = std::env::var_os("XDG_CONFIG_HOME")
         .map(std::path::PathBuf::from)
@@ -640,18 +627,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // With no arguments the controller restores all saved tabs together.
     // Only explicit launches can need a saved location for an omitted pane.
-    let saved = saved_session.as_ref().filter(|_| !args.is_empty());
+    let saved = saved_session.as_ref().filter(|_| explicit_locations.iter().any(Option::is_some));
     let active_location = |pane: &crate::session::PaneTabsState| {
         let paths = pane.get_paths();
         paths.get(pane.get_active_index()).or_else(|| paths.first()).map(|p| crate::session::saved_location(p, &home))
     };
-    let left =
-        left_arg.or_else(|| saved.and_then(|s| active_location(&s.primary_pane_tabs))).unwrap_or_else(|| home.clone());
-    let right = right_arg
-        .or_else(|| saved.and_then(|s| s.secondary_pane_tabs.as_ref()).and_then(active_location))
-        .unwrap_or(right_default);
-    let initial_session =
-        crate::session::startup_state(saved_session.clone(), &left, &right, !args.is_empty(), args.len() > 1);
+    let left = saved.and_then(|s| active_location(&s.primary_pane_tabs)).unwrap_or_else(|| home.clone());
+    let right = saved.and_then(|s| s.secondary_pane_tabs.as_ref()).and_then(active_location).unwrap_or(right_default);
+    let initial_session = crate::session::startup_state(saved_session.clone(), &left, &right, &explicit_locations);
     let cfg = Config {
         left,
         right,

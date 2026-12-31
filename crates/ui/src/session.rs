@@ -110,14 +110,34 @@ pub struct SessionState {
     pub view_mode: i32,
 }
 
+/// A parsed launch location and the original relative path, when needed.
+#[derive(Debug, Clone)]
+pub struct LaunchArgument {
+    pub location: VfsUri,
+    // Keep the original path for symlink-aware resolution on a blocking worker.
+    pub relative: Option<PathBuf>,
+}
+
+impl LaunchArgument {
+    pub fn parse(input: &str) -> core_vfs::VfsResult<Self> {
+        if input.starts_with('/') || input.contains("://") {
+            return Ok(Self { location: VfsUri::parse(input)?, relative: None });
+        }
+        let cwd = std::env::current_dir().map_err(|e| core_vfs::VfsError::InvalidUri(e.to_string()))?;
+        let path = PathBuf::from(input);
+        Ok(Self { location: VfsUri::from_local_path(&cwd.join(&path))?, relative: Some(path) })
+    }
+}
+
 /// Explicit startup paths replace navigation state while retaining view preferences.
 pub fn startup_state(
     saved: Option<SessionState>,
     left: &VfsUri,
     right: &VfsUri,
-    explicit_paths: bool,
-    second_path: bool,
+    arguments: &[Option<LaunchArgument>; 2],
 ) -> SessionState {
+    let left = arguments[0].as_ref().map_or(left, |arg| &arg.location);
+    let right = arguments[1].as_ref().map_or(right, |arg| &arg.location);
     let mut state = saved.unwrap_or_else(|| SessionState {
         window: WindowState::default(),
         split_view: false,
@@ -131,12 +151,12 @@ pub fn startup_state(
         dark_mode: true,
         view_mode: default_view_mode(),
     });
-    if explicit_paths {
+    if arguments.iter().any(Option::is_some) {
         state.primary_pane_tabs = PaneTabsState::new(vec![left.to_uri_string()], 0);
         state.secondary_pane_tabs = Some(PaneTabsState::new(vec![right.to_uri_string()], 0));
         state.active_pane = 0;
     }
-    if second_path {
+    if arguments[1].is_some() {
         state.split_view = true;
     }
     state
@@ -412,7 +432,15 @@ pub(crate) mod tests {
         old.window = WindowState { width: 1000, height: 700, maximized: true };
         let left = VfsUri::parse("/tmp/new-left").unwrap_or_else(|e| panic!("{e}"));
         let right = VfsUri::parse("/tmp/new-right").unwrap_or_else(|e| panic!("{e}"));
-        let new = startup_state(Some(old.clone()), &left, &right, true, true);
+        let new = startup_state(
+            Some(old.clone()),
+            &left,
+            &right,
+            &[
+                Some(LaunchArgument::parse(left.path()).unwrap_or_else(|e| panic!("{e}"))),
+                Some(LaunchArgument::parse(right.path()).unwrap_or_else(|e| panic!("{e}"))),
+            ],
+        );
         assert_eq!(new.primary_pane_tabs.get_paths(), [left.to_uri_string()]);
         assert_eq!(new.secondary_pane_tabs.as_ref().map(PaneTabsState::get_paths), Some(vec![right.to_uri_string()]));
         assert!(new.split_view);
@@ -423,14 +451,37 @@ pub(crate) mod tests {
         assert_eq!(new.zoom_level, 1.5);
         assert!(new.show_hidden);
         assert!(!new.sidebar_visible);
-        assert_eq!(startup_state(Some(old.clone()), &left, &right, false, false), old);
+        assert_eq!(startup_state(Some(old.clone()), &left, &right, &[None, None]), old);
+    }
+
+    #[test]
+    fn rejected_arguments_do_not_replace_tabs_or_open_a_second_pane() {
+        let left = LaunchArgument::parse("folder/../file").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(left.relative.as_deref(), Some(Path::new("folder/../file")));
+        let rejected = LaunchArgument::parse("unsupported://host").ok();
+        assert!(rejected.is_none());
+        let old = sample();
+        let location = VfsUri::parse("/").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(startup_state(Some(old.clone()), &location, &location, &[rejected.clone(), None]), old);
+        let requested = left.location.to_uri_string();
+        let state = startup_state(None, &location, &location, &[Some(left), rejected]);
+        assert!(!state.split_view);
+        assert_eq!(state.primary_pane_tabs.get_paths(), [requested]);
     }
 
     #[test]
     fn two_initial_paths_show_the_right_pane_without_a_previous_session() {
         let left = VfsUri::parse("/tmp/left").unwrap_or_else(|e| panic!("{e}"));
         let right = VfsUri::parse("/tmp/right").unwrap_or_else(|e| panic!("{e}"));
-        let new = startup_state(None, &left, &right, true, true);
+        let new = startup_state(
+            None,
+            &left,
+            &right,
+            &[
+                Some(LaunchArgument::parse(left.path()).unwrap_or_else(|e| panic!("{e}"))),
+                Some(LaunchArgument::parse(right.path()).unwrap_or_else(|e| panic!("{e}"))),
+            ],
+        );
         assert!(new.split_view);
         assert_eq!(new.primary_pane_tabs.get_paths(), [left.to_uri_string()]);
         assert_eq!(new.secondary_pane_tabs.map(|s| s.get_paths()), Some(vec![right.to_uri_string()]));

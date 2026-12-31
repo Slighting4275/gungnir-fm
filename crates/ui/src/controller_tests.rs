@@ -2180,8 +2180,8 @@ fn startup_preferences_do_not_erase_the_file_argument_selection() {
     let location = VfsUri::from_local_path(&d).unwrap();
     let h = start_configured(d.to_str().unwrap(), d.to_str().unwrap(), MockConfig::default(), true, |cfg| {
         let file = location.join("chosen.txt").unwrap();
-        cfg.explicit_locations[0] = Some(file.to_uri_string());
-        cfg.initial_session = Some(crate::session::startup_state(None, &file, &location, true, false));
+        cfg.explicit_locations[0] = Some(crate::session::LaunchArgument::parse(&file.to_uri_string()).unwrap());
+        cfg.initial_session = Some(crate::session::startup_state(None, &file, &location, &cfg.explicit_locations));
     });
     let updates = h.until(Duration::from_secs(3), |u| full_rows(u, 0, 2));
     let rows = updates
@@ -2435,8 +2435,8 @@ fn inaccessible_explicit_location_is_reported_without_redirecting_home() {
     let requested = VfsUri::from_local_path(&missing).unwrap();
     let right = VfsUri::from_local_path(&d).unwrap();
     let h = start_configured(missing.to_str().unwrap(), d.to_str().unwrap(), MockConfig::default(), true, |cfg| {
-        cfg.initial_session = Some(crate::session::startup_state(None, &requested, &right, true, false));
-        cfg.explicit_locations[0] = Some(requested.to_uri_string());
+        cfg.explicit_locations[0] = Some(crate::session::LaunchArgument::parse(&requested.to_uri_string()).unwrap());
+        cfg.initial_session = Some(crate::session::startup_state(None, &requested, &right, &cfg.explicit_locations));
     });
     h.until(Duration::from_secs(3), |u| matches!(u, Update::Pane { pane: 0, view } if view.location==missing.display().to_string() && !view.error.is_empty()));
     assert!(!missing.exists());
