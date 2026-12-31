@@ -311,7 +311,7 @@ pub struct Config {
     pub session_file: Option<PathBuf>,
     pub initial_session: Option<crate::session::SessionState>,
     /// Explicit arguments should report an inaccessible path rather than restore Home.
-    pub explicit_locations: [Option<String>; 2],
+    pub explicit_locations: [Option<crate::session::LaunchArgument>; 2],
     /// Explicit desktop settings for embedded/test instances; None uses XDG.
     pub desktop_dirs: Option<crate::desktop::Dirs>,
     pub trace: bool,
@@ -788,7 +788,7 @@ impl Controller {
                         tab.startup = Startup::for_location(
                             &tab.location,
                             &cfg.home,
-                            cfg.explicit_locations[pane].as_deref(),
+                            cfg.explicit_locations[pane].as_ref(),
                             &registry,
                         );
                         tabs.push(tab);
