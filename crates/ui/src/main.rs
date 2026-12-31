@@ -625,19 +625,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let session_file = config_dir.join("gungnir-fm/session.json");
     let saved_session = crate::session::load(&session_file).ok();
 
-    // With no arguments the controller restores all saved tabs together.
-    // Only explicit launches can need a saved location for an omitted pane.
-    let saved = saved_session.as_ref().filter(|_| explicit_locations.iter().any(Option::is_some));
-    let active_location = |pane: &crate::session::PaneTabsState| {
-        let paths = pane.get_paths();
-        paths.get(pane.get_active_index()).or_else(|| paths.first()).map(|p| crate::session::saved_location(p, &home))
-    };
-    let left = saved.and_then(|s| active_location(&s.primary_pane_tabs)).unwrap_or_else(|| home.clone());
-    let right = saved.and_then(|s| s.secondary_pane_tabs.as_ref()).and_then(active_location).unwrap_or(right_default);
-    let initial_session = crate::session::startup_state(saved_session.clone(), &left, &right, &explicit_locations);
+    let initial_session = session::startup_state(saved_session.clone(), &home, &right_default, &explicit_locations);
     let cfg = Config {
-        left,
-        right,
+        left: home.clone(),
+        right: right_default,
         home,
         gungnir_root,
         gungnir_label,

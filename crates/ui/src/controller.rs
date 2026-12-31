@@ -780,17 +780,18 @@ impl Controller {
         let (panes, active_pane, dual, show_hidden, sidebar, zoom_level, dark_mode) =
             if let Some(ref s) = cfg.initial_session {
                 let mut tabs = |pane: usize, state: Option<&crate::session::PaneTabsState>, default: &VfsUri| {
+                    if let Some(arg) = &cfg.explicit_locations[pane] {
+                        let mut tab = Tab::new(next_tab, arg.location.clone());
+                        tab.startup = Startup::explicit(arg);
+                        next_tab += 1;
+                        return vec![tab];
+                    }
                     let paths = state.map(|p| p.get_paths()).unwrap_or_default();
                     let mut tabs = Vec::new();
                     for path in paths {
                         let uri = crate::session::saved_location(&path, &cfg.home);
                         let mut tab = Tab::new(next_tab, uri);
-                        tab.startup = Startup::for_location(
-                            &tab.location,
-                            &cfg.home,
-                            cfg.explicit_locations[pane].as_ref(),
-                            &registry,
-                        );
+                        tab.startup = Startup::for_location(&tab.location, &cfg.home, &registry);
                         tabs.push(tab);
                         next_tab += 1;
                     }

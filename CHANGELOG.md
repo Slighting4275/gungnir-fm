@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Empty launch arguments are ignored. They no longer replace saved tabs with the working directory or open a second pane.
 - Invalid launch arguments no longer replace saved tabs or open a second pane. Relative paths retain their original spelling for symlink resolution.
 - Opening a file or folder from the command line no longer blocks window creation on a stalled filesystem.
 - Session recovery checks directory listing results, including for live local Gungnir paths. It explains fallback, rejects stale replies and survives failed navigation.

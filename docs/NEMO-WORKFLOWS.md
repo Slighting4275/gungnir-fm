@@ -113,7 +113,7 @@ replacing the listing, preserving it when raw enumeration order changes.
 
 Opening a path from the command line or a new window retains saved theme, view,
 zoom, hidden-file, and sidebar preferences while using the requested locations.
-Two path arguments show both panes, and file arguments retain their selection
+Two valid path arguments show both panes, and file arguments retain their selection
 when startup preferences are restored. Inaccessible explicit paths report their
 error instead of being silently redirected to Home; saved inaccessible paths
 still use recovery fallback.
