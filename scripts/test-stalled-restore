@@ -24,6 +24,13 @@ mkdir -p "$HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$work/healthy" "$work/data"
 mkdir -p "$mount_dir" "$work/data" "$XDG_CONFIG_HOME/gungnir-fm"
 # shellcheck disable=SC2329 # Invoked by the EXIT trap.
 cleanup() {
+    local result=$?
+    if [[ $result != 0 ]]; then
+        echo "FAIL $mode" >&2
+        if [[ -f $work/trace ]]; then
+            tail -25 "$work/trace" | sed "s|$work|<fixture>|g" >&2
+        fi
+    fi
     if [[ -n ${fs_pid:-} ]]; then
         kill -CONT "$fs_pid" 2>/dev/null || true
         fusermount3 -uz "$mount_dir" 2>/dev/null || true
@@ -50,10 +57,12 @@ if [[ $mode == empty || $mode == first-only ]]; then
     fi
     "$binary" "${args[@]}" 2>"$work/trace" &
     app_pid=$!
-    for _ in {1..50}; do
+    for _ in {1..100}; do
         if grep -Fq "$expected listed" "$work/trace" && xdotool search --onlyvisible --pid "$app_pid" >/dev/null; then break; fi
+        kill -0 "$app_pid" 2>/dev/null || { echo "FM exited before listing" >&2; exit 1; }
         sleep 0.1
     done
+    xdotool search --onlyvisible --pid "$app_pid" >/dev/null
     grep -Fq 'empty launch path' "$work/trace"
     grep -Fq "$expected listed" "$work/trace"
     kill -TERM "$app_pid"
