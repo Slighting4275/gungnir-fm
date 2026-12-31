@@ -297,7 +297,7 @@ cd gungnir-fm
 You can launch Gungnir FM directly from any terminal or script:
 
 ```sh
-# Open Gungnir FM with the home directory in primary pane
+# Restore saved tabs, or open Home on first launch
 gungnir-fm
 
 # Open specific folders in dual-pane view
@@ -663,7 +663,7 @@ Gungnir FM includes an enterprise-grade, multi-format lossless compression subsy
 - **Automatic State Saving**: Debounced auto-save (500 ms) to `~/.config/gungnir-fm/session.json`; rapid updates retain the newest snapshot. Closing the window waits for a final save, and save errors are reported to stderr.
 - **Atomic Writes**: Exclusively creates private temporary files, syncs their contents, and atomically replaces the session file. Failed writes clean up their temporary file; a failed save can be retried.
 - **Persisted State**: Window size and maximized state, dark/light theme mode, active pane, split view toggle, open tabs per pane, list/compact/grid view, preview zoom level, hidden file visibility (`Ctrl+H`), and sidebar state (`F9`).
-- **Safe Recovery**: Gungnir opens the window while each pane loads its selected folder independently. Inactive tabs keep their saved paths until selected. For local folders, including local paths served by the live Gungnir backend, startup waits up to two seconds for the first listing result. A missing or inaccessible saved folder or a timeout opens at Home with an explanation. A failed worker keeps the requested location. Opening explicit paths keeps the saved theme, view mode, zoom, hidden-file and sidebar preferences. Supplying valid left and right paths shows both panes. Invalid arguments are reported and ignored. If neither argument parses, Gungnir restores the saved tabs. A file argument selects that file in its parent folder. An inaccessible explicit path reports an error for that path.
+- **Safe Recovery**: Gungnir opens the window while each pane loads its selected folder independently. Inactive tabs keep their saved paths until selected. For local folders, including local paths served by the live Gungnir backend, startup waits up to two seconds for the first listing result. A missing or inaccessible saved folder or a timeout opens at Home with an explanation. A failed worker keeps the requested location. Opening explicit paths keeps the saved theme, view mode, zoom, hidden-file and sidebar preferences. Supplying valid left and right paths shows both panes. Invalid arguments, including empty strings, are reported and ignored. If neither argument parses, Gungnir restores the saved tabs. A file argument selects that file in its parent folder. An inaccessible explicit path reports an error for that path.
 
 ### 🔌 Removable Drives & Desktop Integration
 - **Removable Media**: D-Bus and `udisks2` integration displaying removable storage drives, partitions, and mount states in the sidebar.
