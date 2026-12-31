@@ -120,6 +120,9 @@ pub struct LaunchArgument {
 
 impl LaunchArgument {
     pub fn parse(input: &str) -> core_vfs::VfsResult<Self> {
+        if input.is_empty() {
+            return Err(core_vfs::VfsError::InvalidUri("empty launch path".into()));
+        }
         if input.starts_with('/') || input.contains("://") {
             return Ok(Self { location: VfsUri::parse(input)?, relative: None });
         }
@@ -136,8 +139,6 @@ pub fn startup_state(
     right: &VfsUri,
     arguments: &[Option<LaunchArgument>; 2],
 ) -> SessionState {
-    let left = arguments[0].as_ref().map_or(left, |arg| &arg.location);
-    let right = arguments[1].as_ref().map_or(right, |arg| &arg.location);
     let mut state = saved.unwrap_or_else(|| SessionState {
         window: WindowState::default(),
         split_view: false,
@@ -152,8 +153,21 @@ pub fn startup_state(
         view_mode: default_view_mode(),
     });
     if arguments.iter().any(Option::is_some) {
-        state.primary_pane_tabs = PaneTabsState::new(vec![left.to_uri_string()], 0);
-        state.secondary_pane_tabs = Some(PaneTabsState::new(vec![right.to_uri_string()], 0));
+        // A pane omitted on the command line keeps its previous active location.
+        let path = |argument: &Option<LaunchArgument>, pane: Option<&PaneTabsState>, default: &VfsUri| {
+            if let Some(arg) = argument {
+                return arg.location.to_uri_string();
+            }
+            let saved = pane.and_then(|pane| {
+                let paths = pane.get_paths();
+                paths.get(pane.get_active_index()).or_else(|| paths.first()).map(|p| saved_location(p, left))
+            });
+            saved.as_ref().unwrap_or(default).to_uri_string()
+        };
+        let left = path(&arguments[0], Some(&state.primary_pane_tabs), left);
+        let right = path(&arguments[1], state.secondary_pane_tabs.as_ref(), right);
+        state.primary_pane_tabs = PaneTabsState::new(vec![left], 0);
+        state.secondary_pane_tabs = Some(PaneTabsState::new(vec![right], 0));
         state.active_pane = 0;
     }
     if arguments[1].is_some() {
@@ -467,6 +481,19 @@ pub(crate) mod tests {
         let state = startup_state(None, &location, &location, &[Some(left), rejected]);
         assert!(!state.split_view);
         assert_eq!(state.primary_pane_tabs.get_paths(), [requested]);
+    }
+
+    #[test]
+    fn empty_arguments_preserve_saved_tabs_and_split_preference() {
+        let old = sample();
+        let home = VfsUri::parse("/home").unwrap_or_else(|e| panic!("{e}"));
+        let empty = LaunchArgument::parse("");
+        assert!(empty.is_err());
+        assert_eq!(startup_state(Some(old.clone()), &home, &home, &[empty.ok(), None]), old);
+        let left = LaunchArgument::parse("/tmp").ok();
+        let state = startup_state(Some(old), &home, &home, &[left, LaunchArgument::parse("").ok()]);
+        assert!(!state.split_view);
+        assert_eq!(state.primary_pane_tabs.get_paths(), ["file:///tmp"]);
     }
 
     #[test]

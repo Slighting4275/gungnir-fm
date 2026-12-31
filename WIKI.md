@@ -12,6 +12,8 @@ The two-second limit covers the first listing result, including a successful emp
 
 A valid path or URI replaces saved tabs for that launch. If every argument is invalid, FM restores the saved session. An invalid second argument leaves the saved split view preference in effect. A valid but inaccessible path reports an error in its pane.
 
+An empty argument such as `gungnir-fm ''` restores the saved session. With `gungnir-fm /tmp ''`, FM opens `/tmp` and keeps your split view preference. Use `gungnir-fm .` to open the working directory.
+
 ## Reopen a remote folder
 
 1. To start in a known local folder, run `gungnir-fm "$HOME"`. An explicit path replaces the saved tabs and keeps your display preferences. File detection runs in the background. A timeout or access failure leaves an explicit path in place and reports the error.

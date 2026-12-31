@@ -64,18 +64,14 @@ pub(super) enum Startup {
 }
 
 impl Startup {
-    pub(super) fn for_location(
-        uri: &VfsUri,
-        home: &VfsUri,
-        argument: Option<&crate::session::LaunchArgument>,
-        registry: &core_vfs::VfsRegistry,
-    ) -> Option<Self> {
-        if let Some(arg) = argument.filter(|arg| arg.location == *uri) {
-            return uri
-                .to_local_path()
-                .map(|path| Self::Argument(arg.relative.clone().unwrap_or(path)))
-                .or_else(|| (uri.scheme() == core_vfs::Scheme::Gungnir).then_some(Self::Explicit));
-        }
+    pub(super) fn explicit(arg: &crate::session::LaunchArgument) -> Option<Self> {
+        arg.location
+            .to_local_path()
+            .map(|path| Self::Argument(arg.relative.clone().unwrap_or(path)))
+            .or_else(|| (arg.location.scheme() == core_vfs::Scheme::Gungnir).then_some(Self::Explicit))
+    }
+
+    pub(super) fn for_location(uri: &VfsUri, home: &VfsUri, registry: &core_vfs::VfsRegistry) -> Option<Self> {
         let local = uri.scheme() == core_vfs::Scheme::File
             || (uri.scheme() == core_vfs::Scheme::Gungnir
                 && matches!(uri.authority(), "" | "localhost")
@@ -893,18 +889,13 @@ mod startup_tests {
         let home = VfsUri::parse("/")?;
         registry.register(Arc::new(backends::MockGungnirBackend::default()));
         let local = VfsUri::parse("gungnir:///folder")?;
-        assert!(Startup::for_location(&local, &home, None, &registry).is_none());
+        assert!(Startup::for_location(&local, &home, &registry).is_none());
         registry.register_front(Arc::new(backends::GungnirVfsBackend::new("unused".into())));
         for authority in ["", "localhost"] {
             let uri = VfsUri::gungnir(authority, "/folder")?;
-            assert!(matches!(Startup::for_location(&uri, &home, None, &registry), Some(Startup::Saved)));
+            assert!(matches!(Startup::for_location(&uri, &home, &registry), Some(Startup::Saved)));
             assert!(matches!(
-                Startup::for_location(
-                    &uri,
-                    &home,
-                    Some(&crate::session::LaunchArgument::parse(&uri.to_uri_string())?),
-                    &registry
-                ),
+                Startup::explicit(&crate::session::LaunchArgument::parse(&uri.to_uri_string())?),
                 Some(Startup::Explicit)
             ));
         }
