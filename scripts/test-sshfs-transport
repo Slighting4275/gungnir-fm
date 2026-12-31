@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Exercise the installed relay against a disposable local SFTP server.
+set -eu
+if [[ $# == 0 ]]; then
+    for mode in read closed write; do "$0" "$mode"; done
+    exit 0
+fi
+work=$(mktemp -d "${TMPDIR:-/tmp}/gungnir-transport.XXXXXXXX")
+export XDG_RUNTIME_DIR=$work/runtime
+lib=$(dirname "$0")
+export SFTP_SERVER=${SFTP_SERVER:-/usr/lib/ssh/sftp-server}
+test -x "$SFTP_SERVER"
+mount_source="fixture:$work/data"
+mountpoint=$work/mount
+mkdir "$mountpoint" "$work/data" "$XDG_RUNTIME_DIR"
+printf 'fixture\n' > "$work/data/item"
+cat > "$work/fixture.cjs" <<'JS'
+const fs = require("fs");
+const {spawn} = require("child_process");
+if (fs.existsSync(process.env.work + '/freeze')) {
+    fs.unlinkSync(process.env.work + '/freeze');
+    fs.writeFileSync(process.env.work + '/reconnect','1');
+}
+const server = spawn(process.env.SFTP_SERVER, [], {stdio:["pipe","pipe","ignore"]});
+process.stdin.pipe(server.stdin);
+server.stdin.on("error",()=>{});
+const queued = [];
+server.stdout.on("data", chunk => {
+    if (fs.existsSync(process.env.work + "/freeze")) {
+        fs.writeFileSync(process.env.work + "/stalled","1");
+        queued.push(chunk);
+    } else {
+        process.stdout.write(chunk);
+    }
+});
+server.on("close",()=>process.exit(0));
+setInterval(()=>{
+    if (!fs.existsSync(process.env.work + "/freeze")) {
+        while (queued.length) process.stdout.write(queued.shift());
+    }
+},50);
+JS
+# Substitute only the local transport and shorten the deadline for repeatable tests.
+sed -e "s|spawn('/usr/bin/ssh', process.argv.slice(2)|spawn('/usr/bin/node', [__dirname+'/fixture.cjs']|" \
+    -e 's/const limit = 45000;/const limit = 500;/' "$lib/sshfs-transport" > "$work/test-bound.cjs"
+grep -q 'fixture.cjs' "$work/test-bound.cjs"
+printf '#!/bin/sh\nexec /usr/bin/node "%s/test-bound.cjs"\n' "$work" > "$work/server"
+export work
+fs_pid=
+reader=
+cleanup() {
+    exec 8>&-
+    if [[ -f $work/freeze ]]; then unlink "$work/freeze"; fi
+    if [[ -n $fs_pid ]]; then
+        if [[ -n $reader ]]; then wait "$reader" || true; fi
+        fusermount3 -u "$mountpoint" 2>/dev/null || true
+        kill "$fs_pid" 2>/dev/null || true
+        wait "$fs_pid" 2>/dev/null || true
+    fi
+    if ! mountpoint -q "$mountpoint"; then find "$work" -xdev -depth -delete; fi
+}
+trap cleanup EXIT
+start_fixture() {
+    sshfs -f "$mount_source" "$mountpoint" -o "ssh_command=/usr/bin/bash $work/server,rw,delay_connect,reconnect,dir_cache=no,attr_timeout=0,entry_timeout=0" &
+    fs_pid=$!
+    for _ in {1..50}; do
+        if mountpoint -q "$mountpoint"; then
+            return
+        fi
+        sleep 0.1
+    done
+    exit 1
+}
+start_fixture
+if [[ $1 == closed ]]; then echo first > "$mountpoint/first"; fi
+if [[ $1 == write ]]; then exec 8>"$mountpoint/new"; else exec 8<"$mountpoint/item"; fi
+mkfifo "$work/start"
+exec 9<>"$work/start"
+(
+    read -r _ <&9
+    if [[ $1 == write ]]; then printf "new\n" >&8; exec 8>&-; exit 0; fi
+    if ! IFS= read -r line <&8; then echo error > "$work/result"; exit 0; fi
+    printf '%s\n' "$line" > "$work/result"
+) &
+reader=$!
+exec 8<&-
+touch "$work/freeze"
+
+echo go >&9
+exec 9>&-
+sleep 0.2
+kill -0 "$reader"
+test -e "$work/stalled"
+if [[ $1 == write ]]; then
+    sleep 2
+    test ! -e "$work/reconnect"
+    echo "PASS no reconnect while writer is open"
+    unlink "$work/freeze"
+    wait "$reader"
+    reader=
+    test "$(cat "$work/data/new")" = new
+    echo "PASS writer finished with original connection"
+    exit 0
+fi
+for _ in {1..50}; do
+    if [[ -s $work/result ]]; then break; fi
+    sleep 0.1
+done
+if [[ -s $work/result ]]; then
+    test "$(cat "$work/result")" = error
+    wait "$reader"
+    reader=
+    timeout 5 cmp "$mountpoint/item" "$work/data/item"
+    test -f "$work/reconnect"
+    echo "PASS fresh read through same mount"
+    echo after > "$mountpoint/after"
+    test "$(cat "$work/data/after")" = after
+    echo "PASS post-reconnect write"
+else
+    echo "FAIL no recovery"
+    exit 1
+fi

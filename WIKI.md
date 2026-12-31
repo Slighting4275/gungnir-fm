@@ -21,8 +21,22 @@ An empty argument such as `gungnir-fm ''` restores the saved session. With `gung
 3. If the connection is down, pause transfers and check for pending writes. If a normal unmount reports that the mount is busy, let open files close before restarting the service that owns it. Confirm the remote folder is available before saving files there. An empty local mount point can look like an empty remote folder.
 4. Navigate back to the remote folder. Check the destination of any interrupted transfer before retrying it.
 
+## Optional SSHFS transport
+
+The helper runs alongside OpenSSH and requires Node.js, SSHFS and SFTP version 3. Use it when starting a new mount. Keep your existing SSH options and add the following SSHFS options, replacing the path with the absolute path to the executable.
+
+```sh
+-o reconnect,ssh_command=/absolute/path/to/scripts/sshfs-transport
+```
+
+If a read or metadata request goes unanswered for 45 seconds, the helper can close the SSH connection so SSHFS reconnects on the next request. The blocked read can return an I/O error. Reopen the file or refresh the folder after reconnection.
+
+The helper defers recovery while it sees an open writer, an outstanding mutation or an incomplete packet. Unknown operations disable automatic recovery for that connection. A frozen SSHFS process or a stalled write can still require manual recovery. Check pending transfers before restarting the service.
+
+Run `scripts/test-sshfs-transport` with FUSE access to exercise a disposable writable mount. The test uses a local SFTP server, shortens the deadline and verifies fresh reads, subsequent writes and protection of an open writer. Set `SFTP_SERVER` if needed.
+
 ## Reproduce a stalled restore locally
 
-Build the release binary with `cargo build --release --locked -p gungnir-fm`, then run `bash scripts/test-stalled-restore` from the repository root. The test uses Xvfb, xdotool, SSHFS, FUSE 3 and OpenSSH's SFTP server. Set `SFTP_SERVER` if the server executable is outside its default location.
+Build the release binary with `cargo build --release --locked -p gungnir-fm`, then run `bash scripts/test-stalled-restore` from the repository root. The test uses Xvfb, xdotool, jq, SSHFS, FUSE 3 and OpenSSH's SFTP server. The empty and first-only scenarios run without FUSE. Set `SFTP_SERVER` if the server executable is outside its default location.
 
-The test uses a temporary home and a local read-only fixture. It checks frozen mounts, explicit paths, directory access errors, failed navigation during recovery and saved tabs after fallback. It does not need a remote login.
+The test uses a temporary home and a local read-only fixture. It checks empty launch arguments, frozen mounts, explicit paths, directory access errors, failed navigation during recovery and saved tabs after fallback. It does not need a remote login.

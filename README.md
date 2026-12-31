@@ -665,6 +665,8 @@ Gungnir FM includes an enterprise-grade, multi-format lossless compression subsy
 - **Persisted State**: Window size and maximized state, dark/light theme mode, active pane, split view toggle, open tabs per pane, list/compact/grid view, preview zoom level, hidden file visibility (`Ctrl+H`), and sidebar state (`F9`).
 - **Safe Recovery**: Gungnir opens the window while each pane loads its selected folder independently. Inactive tabs keep their saved paths until selected. For local folders, including local paths served by the live Gungnir backend, startup waits up to two seconds for the first listing result. A missing or inaccessible saved folder or a timeout opens at Home with an explanation. A failed worker keeps the requested location. Opening explicit paths keeps the saved theme, view mode, zoom, hidden-file and sidebar preferences. Supplying valid left and right paths shows both panes. Invalid arguments, including empty strings, are reported and ignored. If neither argument parses, Gungnir restores the saved tabs. A file argument selects that file in its parent folder. An inaccessible explicit path reports an error for that path.
 
+**SSHFS recovery.** The optional [SSHFS transport helper](scripts/sshfs-transport) can reconnect a stalled SFTP read on a writable mount. It leaves open writers and pending writes alone. See the [setup and recovery guide](WIKI.md#optional-sshfs-transport) for the 45-second timeout, limitations and tests.
+
 ### 🔌 Removable Drives & Desktop Integration
 - **Removable Media**: D-Bus and `udisks2` integration displaying removable storage drives, partitions, and mount states in the sidebar.
 - **"Open With…" Chooser**: Freedesktop `.desktop` parser ranking default handlers, explicit associations, and parent MIME handlers.
