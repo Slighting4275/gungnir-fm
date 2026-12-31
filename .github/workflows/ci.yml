@@ -29,17 +29,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y sshfs openssh-sftp-server xvfb xauth xdotool jq nodejs \
             libarchive-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libgl-dev
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev libgl-dev \
+            libxkbcommon-x11-0 libxcb-xkb1 libxcb-xinput0 libx11-xcb1 fonts-dejavu-core
           rustup update stable
       - run: cargo +stable build --locked -p gungnir-fm
-      - name: Test saved sessions and stalled SSHFS mounts
+      - name: Test empty launch arguments
+        run: |
+          scripts/test-stalled-restore target/debug/gungnir-fm empty
+          scripts/test-stalled-restore target/debug/gungnir-fm first-only
+      - name: Test stalled SSHFS mounts
         run: |
           if test -r /dev/fuse && test -w /dev/fuse; then
-            scripts/test-stalled-restore target/debug/gungnir-fm
+            for mode in restore explicit denied readdir navigation; do
+              scripts/test-stalled-restore target/debug/gungnir-fm "$mode"
+            done
             scripts/test-sshfs-transport
           else
-            scripts/test-stalled-restore target/debug/gungnir-fm empty
-            scripts/test-stalled-restore target/debug/gungnir-fm first-only
             echo "::warning::SSHFS scenarios require a runner with FUSE access"
           fi
 
