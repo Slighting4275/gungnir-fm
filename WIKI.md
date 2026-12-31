@@ -8,11 +8,15 @@ If the selected directory is missing, inaccessible or still unresponsive after t
 
 The two-second limit covers the first listing result, including a successful empty listing. Checking metadata alone cannot establish that a directory is readable. It does not cancel a blocked kernel call or set a deadline for file transfers.
 
+## Launch with a path
+
+A valid path or URI replaces saved tabs for that launch. If every argument is invalid, FM restores the saved session. An invalid second argument leaves the saved split view preference in effect. A valid but inaccessible path reports an error in its pane.
+
 ## Reopen a remote folder
 
 1. To start in a known local folder, run `gungnir-fm "$HOME"`. An explicit path replaces the saved tabs and keeps your display preferences. File detection runs in the background. A timeout or access failure leaves an explicit path in place and reports the error.
 2. Check that the SSHFS service is connected. From a local directory, run `findmnt -rnC -t fuse.sshfs -o TARGET,FSTYPE`. A listed mount may still be unresponsive.
-3. If the connection is down, check for pending writes before restarting the service that owns the mount. Confirm the remote folder is available before saving files there. An empty local mount point can look like an empty remote folder.
+3. If the connection is down, pause transfers and check for pending writes. If a normal unmount reports that the mount is busy, let open files close before restarting the service that owns it. Confirm the remote folder is available before saving files there. An empty local mount point can look like an empty remote folder.
 4. Navigate back to the remote folder. Check the destination of any interrupted transfer before retrying it.
 
 ## Reproduce a stalled restore locally
