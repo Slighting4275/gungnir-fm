@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
-# Linux integration test. Requires SSHFS, OpenSSH's sftp-server, Xvfb and xdotool.
+# Linux integration test. Requires Xvfb, xdotool and jq. Mount cases need SSHFS and sftp-server.
 # Serve only a temporary directory locally. No SSH connection is made.
 set -eu
 binary=${1:-target/release/gungnir-fm}
 server=${SFTP_SERVER:-/usr/lib/ssh/sftp-server}
-test -x "$binary" && test -x "$server" || { echo "Missing binary or sftp-server" >&2; exit 2; }
+test -x "$binary" || { echo "Missing FM binary" >&2; exit 2; }
 if [[ ${GUNGNIR_TEST_XVFB:-} != 1 ]]; then
     exec env GUNGNIR_TEST_XVFB=1 xvfb-run -a bash "$0" "$binary" "${2:-all}"
 fi
 unset WAYLAND_DISPLAY
 mode=${2:-all}
 if [[ $mode == all ]]; then
-    for scenario in restore explicit denied readdir navigation; do
+    for scenario in empty first-only restore explicit denied readdir navigation; do
         bash "$0" "$binary" "$scenario"
     done
     exit 0
 fi
-work=$(mktemp -d /tmp/gungnir-restore.XXXXXXXX)
+work=$(mktemp -d "${TMPDIR:-/tmp}/gungnir-restore.XXXXXXXX")
 mount_dir=$work/mount
 export HOME=$work/home XDG_CONFIG_HOME=$work/config XDG_DATA_HOME=$work/data-home XDG_CACHE_HOME=$work/cache
 export GUNGNIR_THUMBNAIL_CACHE_DIR=$work/thumbnails GUNGNIR_FORCE_NO_UPDATE=1 GUNGNIR_FM_BACKEND=off GUNGNIR_FM_TRACE=1
@@ -39,6 +39,35 @@ cleanup() {
     fi
 }
 trap 'cleanup' EXIT
+session=$XDG_CONFIG_HOME/gungnir-fm/session.json
+if [[ $mode == empty || $mode == first-only ]]; then
+    printf '{"split_view":false,"primary_pane_tabs":["%s/healthy","%s/data"]}\n' "$work" "$work" > "$session"
+    args=("")
+    expected=$work/healthy
+    if [[ $mode == first-only ]]; then
+        args=("$work/data" "")
+        expected=$work/data
+    fi
+    "$binary" "${args[@]}" 2>"$work/trace" &
+    app_pid=$!
+    for _ in {1..50}; do
+        if grep -Fq "$expected listed" "$work/trace" && xdotool search --onlyvisible --pid "$app_pid" >/dev/null; then break; fi
+        sleep 0.1
+    done
+    grep -Fq 'empty launch path' "$work/trace"
+    grep -Fq "$expected listed" "$work/trace"
+    kill -TERM "$app_pid"
+    wait "$app_pid"
+    unset app_pid
+    jq -e --arg expected "file://$expected" --arg saved "file://$work/data" --arg mode "$mode" '
+        (.primary_pane_tabs.paths // .primary_pane_tabs) as $paths |
+        .split_view == false and
+        $paths == (if $mode == "empty" then [$expected, $saved] else [$expected] end)
+    ' "$session" >/dev/null
+    echo "PASS $mode: empty argument ignored and saved tabs verified"
+    exit 0
+fi
+test -x "$server" || { echo "Missing sftp-server" >&2; exit 2; }
 if [[ $mode == readdir ]]; then
     printf 'exec "%s" -R -P readdir\n' "$server" > "$work/server"
 elif [[ $mode == denied ]]; then
@@ -54,7 +83,6 @@ for _ in {1..50}; do
     sleep 0.1
 done
 test -f "$mount_dir/fixture"
-session=$XDG_CONFIG_HOME/gungnir-fm/session.json
 cat > "$session" <<EOF
 {"split_view":true,"primary_pane_tabs":{"paths":["$mount_dir/a","$mount_dir/b","$mount_dir/c","$mount_dir/d","$work/healthy"],"active_index":4},"secondary_pane_tabs":["file://$mount_dir"]}
 EOF
