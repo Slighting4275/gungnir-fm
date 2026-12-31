@@ -13,6 +13,11 @@
 - Inactive tabs retain their saved paths. A late check cannot redirect a tab after you navigate elsewhere.
 - Directory write-access checks now run in the background. Results for an old location are ignored.
 
+### Added
+
+- Added an optional SSHFS transport helper that reconnects after a stalled SFTP read when it can rule out pending writes and open writers.
+
 ### Tests
 
+- Added GUI checks for empty launch arguments and local SSHFS tests for reconnection and write protection. GitHub Actions runs the mount tests when FUSE is available.
 - Added SSHFS regression tests for startup, failed navigation, directory access and saved tabs during a stall.
