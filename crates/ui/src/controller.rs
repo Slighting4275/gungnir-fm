@@ -25,9 +25,10 @@ use tokio::task::JoinHandle;
 use crate::bridge::{DialogView, Flags, PaneView, UiSink, Update};
 use crate::rows::{self, RowItem};
 mod listing;
+mod recovery;
 mod transfer_plan;
 
-use listing::{ListingBatch, PaneRows, Startup, Tab};
+use listing::{ListingBatch, PaneRows, Tab};
 use transfer_plan::{TransferPlan, TransferPlanning};
 
 use crate::{Crumb, DialogKind, MountItem, PlaceItem, StatusInfo, TabInfo, TransferRow, TreeRow};
@@ -780,26 +781,7 @@ impl Controller {
         let (panes, active_pane, dual, show_hidden, sidebar, zoom_level, dark_mode) =
             if let Some(ref s) = cfg.initial_session {
                 let mut tabs = |pane: usize, state: Option<&crate::session::PaneTabsState>, default: &VfsUri| {
-                    if let Some(arg) = &cfg.explicit_locations[pane] {
-                        let mut tab = Tab::new(next_tab, arg.location.clone());
-                        tab.startup = Startup::explicit(arg);
-                        next_tab += 1;
-                        return vec![tab];
-                    }
-                    let paths = state.map(|p| p.get_paths()).unwrap_or_default();
-                    let mut tabs = Vec::new();
-                    for path in paths {
-                        let uri = crate::session::saved_location(&path, &cfg.home);
-                        let mut tab = Tab::new(next_tab, uri);
-                        tab.startup = Startup::for_location(&tab.location, &cfg.home, &registry);
-                        tabs.push(tab);
-                        next_tab += 1;
-                    }
-                    if tabs.is_empty() {
-                        tabs.push(Tab::new(next_tab, default.clone()));
-                        next_tab += 1;
-                    }
-                    tabs
+                    self::recovery::initial_tabs(&cfg, &registry, pane, state, default, &mut next_tab)
                 };
                 let p0_tabs = tabs(0, Some(&s.primary_pane_tabs), &cfg.left);
                 let p1_tabs = tabs(1, s.secondary_pane_tabs.as_ref(), &cfg.right);

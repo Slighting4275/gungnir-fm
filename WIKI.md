@@ -6,7 +6,7 @@ When Gungnir FM restores a session, each pane starts listing its selected saved 
 
 If the selected directory is missing, inaccessible or still unresponsive after two seconds, that tab opens at Home. Gungnir explains why and saves the new location. A tab you leave during the check keeps its path for the next selection. If the check cannot start, the tab shows an error and retains its path.
 
-The two-second limit covers the first listing result, including a successful empty listing. Checking metadata alone cannot establish that a directory is readable. It does not cancel a blocked kernel call or set a deadline for file transfers.
+The two-second limit covers the first listing result, including a successful empty listing. Once the first batch arrives, a slow remainder cannot trigger startup fallback. If you leave a tab and select it again, only the new load can trigger recovery. Checking metadata alone cannot establish that a directory is readable. It does not cancel a blocked kernel call or set a deadline for file transfers.
 
 ## Launch with a path
 
@@ -33,7 +33,7 @@ If a read or metadata request goes unanswered for 45 seconds, the helper can clo
 
 The helper defers recovery while it sees an open writer, an outstanding mutation or an incomplete packet. Unknown operations disable automatic recovery for that connection. A frozen SSHFS process or a stalled write can still require manual recovery. Check pending transfers before restarting the service.
 
-Run `scripts/test-sshfs-transport` with FUSE access to exercise a disposable writable mount. The test uses a local SFTP server, shortens the deadline and verifies fresh reads, subsequent writes and protection of an open writer. Set `SFTP_SERVER` if needed.
+Run `node scripts/test-sshfs-guard.cjs` to check the deadline, packet boundaries and write protection without mounting a filesystem. Run `scripts/test-sshfs-transport` with FUSE access to run those checks and exercise a disposable writable mount with the production relay. The test uses a local SFTP server, shortens the deadline and verifies fresh reads, subsequent writes and protection of an open writer. Set `SFTP_SERVER` if needed.
 
 ## Reproduce a stalled restore locally
 

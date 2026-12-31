@@ -2,6 +2,7 @@
 # Exercise the installed relay against a disposable local SFTP server.
 set -eu
 if [[ $# == 0 ]]; then
+    /usr/bin/node "$(dirname "$0")/test-sshfs-guard.cjs"
     for mode in read closed write; do "$0" "$mode"; done
     exit 0
 fi
@@ -40,10 +41,12 @@ setInterval(()=>{
     }
 },50);
 JS
-# Substitute only the local transport and shorten the deadline for repeatable tests.
-sed -e "s|spawn('/usr/bin/ssh', process.argv.slice(2)|spawn('/usr/bin/node', [__dirname+'/fixture.cjs']|" \
-    -e 's/const limit = 45000;/const limit = 500;/' "$lib/sshfs-transport" > "$work/test-bound.cjs"
-grep -q 'fixture.cjs' "$work/test-bound.cjs"
+export SSHFS_RELAY
+SSHFS_RELAY=$(realpath "$lib/sshfs-transport")
+cat > "$work/test-bound.cjs" <<'JS'
+const { relay } = require(process.env.SSHFS_RELAY);
+relay('/usr/bin/node', [__dirname + '/fixture.cjs'], {limit: 500});
+JS
 printf '#!/bin/sh\nexec /usr/bin/node "%s/test-bound.cjs"\n' "$work" > "$work/server"
 export work
 fs_pid=

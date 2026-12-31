@@ -12,7 +12,7 @@ use core_vfs::{
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use super::{Controller, Event, Msg, RenameEdit, WATCH_DEBOUNCE};
+use super::{Controller, Event, Msg, RenameEdit, WATCH_DEBOUNCE, recovery::Startup};
 use crate::bridge::Update;
 use crate::rows::{self, RowItem};
 
@@ -55,56 +55,6 @@ struct FolderWatch {
     registered: watch::Receiver<bool>,
 }
 
-/// The first usable listing completes startup. A typed path must never be
-/// replaced by Home just because a filesystem is slow.
-pub(super) enum Startup {
-    Saved,
-    Argument(std::path::PathBuf),
-    Explicit,
-}
-
-impl Startup {
-    pub(super) fn explicit(arg: &crate::session::LaunchArgument) -> Option<Self> {
-        arg.location
-            .to_local_path()
-            .map(|path| Self::Argument(arg.relative.clone().unwrap_or(path)))
-            .or_else(|| (arg.location.scheme() == core_vfs::Scheme::Gungnir).then_some(Self::Explicit))
-    }
-
-    pub(super) fn for_location(uri: &VfsUri, home: &VfsUri, registry: &core_vfs::VfsRegistry) -> Option<Self> {
-        let local = uri.scheme() == core_vfs::Scheme::File
-            || (uri.scheme() == core_vfs::Scheme::Gungnir
-                && matches!(uri.authority(), "" | "localhost")
-                && registry.resolve(uri).is_ok_and(|p| p.kind() == BackendKind::GungnirLive));
-        (local && uri != home).then_some(Self::Saved)
-    }
-}
-
-// Called on a blocking worker. Preserve relative symlink semantics and the
-// file manager's case-insensitive filename lookup for desktop launchers.
-fn resolve_argument(mut path: std::path::PathBuf, requested: VfsUri) -> VfsResult<(VfsUri, Option<String>)> {
-    if path.is_relative() {
-        path = std::fs::canonicalize(&path).unwrap_or_else(|_| std::path::PathBuf::from(requested.path()));
-    }
-    let location = VfsUri::from_local_path(&path)?;
-    let Some(parent) = path.parent() else { return Ok((location, None)) };
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Ok((location, None)) };
-    let selected = match path.metadata() {
-        Ok(meta) if meta.is_file() => Some(name.to_owned()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let wanted = name.to_lowercase();
-            std::fs::read_dir(parent).ok().and_then(|mut entries| {
-                entries.find_map(|entry| {
-                    let actual = entry.ok()?.file_name().into_string().ok()?;
-                    (actual.to_lowercase() == wanted).then_some(actual)
-                })
-            })
-        }
-        _ => None,
-    };
-    if selected.is_some() { Ok((VfsUri::from_local_path(parent)?, selected)) } else { Ok((location, None)) }
-}
-
 pub(super) struct Tab {
     pub(super) id: u64,
     pub(super) location: VfsUri,
@@ -127,10 +77,10 @@ pub(super) struct Tab {
     pub(super) anchor: Option<usize>,
     pub(super) sort: SortKey,
     pub(super) filter: String,
-    loading: bool,
+    pub(super) loading: bool,
     silent: bool,
     pub(super) error: String,
-    load_gen: u64,
+    pub(super) load_gen: u64,
     view_gen: u64,
     cancel: CancellationToken,
     watch: Option<FolderWatch>,
@@ -221,14 +171,6 @@ impl Tab {
         self.loading && !self.silent
     }
 
-    pub(super) fn needs_load(&self) -> bool {
-        !self.loading && (self.load_gen == 0 || self.startup.is_some())
-    }
-
-    fn awaiting_startup(&self, generation: u64) -> bool {
-        self.loading && self.startup.is_some() && self.load_gen == generation
-    }
-
     fn stream_view(&self, show_hidden: bool) -> StreamView {
         StreamView { show_hidden, filter: self.filter.clone(), sort: self.sort }
     }
@@ -295,7 +237,7 @@ impl Controller {
 
     /// Tab IDs survive promotion of the right pane. The pane index captured by a
     /// worker may refer to a different tab by the time its result arrives.
-    fn tab_position(&self, id: u64) -> Option<(usize, usize)> {
+    pub(super) fn tab_position(&self, id: u64) -> Option<(usize, usize)> {
         self.panes
             .iter()
             .enumerate()
@@ -308,68 +250,6 @@ impl Controller {
 
     fn is_active_tab(&self, pane: usize, id: u64) -> bool {
         self.panes[pane].tab().id == id
-    }
-
-    fn fail_startup(&mut self, pane: usize, ti: usize, error: &VfsError) {
-        let active = self.panes[pane].active == ti;
-        let t = &mut self.panes[pane].tabs[ti];
-        t.stop_listing();
-        if !active {
-            // A hidden tab retries on selection. Never save Home over it.
-            self.push_pane(pane);
-            return;
-        }
-        let mut message = format!("{}: {error}", t.location);
-        if matches!(t.startup.take(), Some(Startup::Saved))
-            && !matches!(error, VfsError::Transport(_) | VfsError::Cancelled)
-        {
-            message.push_str(". Opened Home instead.");
-            self.load(pane, self.cfg.home.clone(), false);
-            self.push_places();
-            self.trigger_save_session();
-        } else {
-            t.error.clone_from(&message);
-            self.push_pane(pane);
-        }
-        eprintln!("gungnir-fm: {message}");
-        self.say(message, true);
-    }
-
-    pub(super) fn on_startup_timeout(&mut self, tab: u64, generation: u64) {
-        let Some((pane, ti)) = self.tab_position(tab) else { return };
-        if self.panes[pane].tabs[ti].awaiting_startup(generation) {
-            self.fail_startup(pane, ti, &VfsError::Timeout);
-        }
-    }
-
-    pub(super) fn on_argument_resolved(
-        &mut self,
-        tab: u64,
-        generation: u64,
-        result: VfsResult<(VfsUri, Option<String>)>,
-    ) {
-        let Some((pane, ti)) = self.tab_position(tab) else { return };
-        let active = self.panes[pane].active == ti;
-        let t = &mut self.panes[pane].tabs[ti];
-        if !t.awaiting_startup(generation) || !matches!(t.startup, Some(Startup::Argument(_))) {
-            return;
-        }
-        let (location, selected) = match result {
-            Ok(resolved) => resolved,
-            Err(e) => return self.fail_startup(pane, ti, &e),
-        };
-        t.loading = false;
-        t.startup = Some(Startup::Explicit);
-        t.location = location.clone();
-        if let Some(name) = selected {
-            t.pending_select = Some(name.clone());
-            t.selected = [name].into();
-        }
-        if active {
-            self.load(pane, location, false);
-            self.push_places();
-        }
-        self.trigger_save_session();
     }
 
     /// Load `location` into the active tab of `pane`. `silent` keeps the current rows
@@ -389,36 +269,8 @@ impl Controller {
                 return;
             }
         };
-        let t = self.panes[pane].tab_mut();
-        if location != t.location {
-            t.startup = None;
-        } else if t.startup.is_some() {
-            if t.loading {
-                return;
-            }
-            let tab = t.id;
-            let generation = t.load_gen + 1;
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-                let _ = tx.send(Msg::Ev(Event::StartupTimeout { tab, generation })).await;
-            });
-            if let Some(Startup::Argument(path)) = &t.startup {
-                let path = path.clone();
-                t.load_gen = generation;
-                t.loading = true;
-                let tx = self.tx.clone();
-                tokio::spawn(async move {
-                    let result = tokio::task::spawn_blocking(move || resolve_argument(path, location))
-                        .await
-                        .unwrap_or_else(|e| Err(VfsError::Transport(e.to_string())));
-                    let _ = tx.send(Msg::Ev(Event::ArgumentResolved { tab, generation, result })).await;
-                });
-                self.publish_rows(pane, Some(tab), Vec::new());
-                self.push_pane(pane);
-                self.push_status();
-                return;
-            }
+        if !self.begin_listing(pane, &location) {
+            return;
         }
         let trace = self.cfg.trace;
         let show_hidden = self.show_hidden;
@@ -426,7 +278,6 @@ impl Controller {
         let t = self.panes[pane].tab_mut();
         t.cancel.cancel(); // pre-empt whatever was loading
         t.cancel = CancellationToken::new();
-        t.load_gen += 1;
         t.view_gen += 1;
         t.refreshed = None;
         t.pending_view = None;
@@ -434,7 +285,6 @@ impl Controller {
         t.stream_view = Some(stream_view);
         let same_place = t.location == location;
         t.location = location.clone();
-        t.loading = true;
         t.silent = silent;
         t.watch_dirty = false;
         t.error.clear();
@@ -536,7 +386,7 @@ impl Controller {
         if t.load_gen != generation {
             return;
         }
-        t.startup = None;
+        t.first_listing();
         // A prepared full view for a shorter prefix must be refreshed.
         t.view_gen += 1;
         let start = u32::try_from(t.entries.len()).unwrap_or(u32::MAX);
@@ -573,13 +423,10 @@ impl Controller {
         if t.load_gen != generation {
             return;
         }
-        if t.startup.is_some()
-            && let Err(ref error) = result
-        {
-            self.fail_startup(pane, ti, error);
+        if self.finish_startup(pane, ti, &result) {
             return;
         }
-        t.startup = None;
+        let t = &mut self.panes[pane].tabs[ti];
         t.loading = false;
         t.stream_view = None;
         match result {
@@ -858,47 +705,5 @@ impl Controller {
         if self.panes[pane].active == index && self.panes[pane].tabs[index].view_gen == view_gen && !items.is_empty() {
             self.ui.send(Update::ThumbnailsReady { pane, items });
         }
-    }
-}
-
-#[cfg(test)]
-mod startup_tests {
-    use super::*;
-    use core_vfs::VfsRegistry;
-
-    #[test]
-    fn stopping_a_hidden_restore_rejects_its_old_deadline_after_reselection() -> VfsResult<()> {
-        let mut tab = Tab::new(1, VfsUri::parse("/saved")?);
-        tab.startup = Some(Startup::Saved);
-        tab.loading = true;
-        tab.load_gen = 1;
-        let old = tab.load_gen;
-        tab.stop_listing();
-        assert!(tab.needs_load());
-        tab.loading = true;
-        assert!(!tab.awaiting_startup(old));
-        assert!(tab.awaiting_startup(tab.load_gen));
-        tab.startup = None;
-        assert!(!tab.awaiting_startup(tab.load_gen));
-        Ok(())
-    }
-
-    #[test]
-    fn saved_local_gungnir_paths_recover_only_with_the_live_provider() -> VfsResult<()> {
-        let mut registry = VfsRegistry::new();
-        let home = VfsUri::parse("/")?;
-        registry.register(Arc::new(backends::MockGungnirBackend::default()));
-        let local = VfsUri::parse("gungnir:///folder")?;
-        assert!(Startup::for_location(&local, &home, &registry).is_none());
-        registry.register_front(Arc::new(backends::GungnirVfsBackend::new("unused".into())));
-        for authority in ["", "localhost"] {
-            let uri = VfsUri::gungnir(authority, "/folder")?;
-            assert!(matches!(Startup::for_location(&uri, &home, &registry), Some(Startup::Saved)));
-            assert!(matches!(
-                Startup::explicit(&crate::session::LaunchArgument::parse(&uri.to_uri_string())?),
-                Some(Startup::Explicit)
-            ));
-        }
-        Ok(())
     }
 }

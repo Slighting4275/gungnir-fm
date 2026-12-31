@@ -13,11 +13,17 @@
 - Inactive tabs retain their saved paths. A late check cannot redirect a tab after you navigate elsewhere.
 - Directory write-access checks now run in the background. Results for an old location are ignored.
 
+### Development
+
+- Centralized tab recovery, launch argument resolution and startup deadlines. A tab accepts results only for its current load.
+- Moved SFTP request tracking into a guard shared by the SSHFS relay and its tests. The fixture now starts the production relay directly.
+
 ### Added
 
 - Added an optional SSHFS transport helper that reconnects after a stalled SFTP read when it can rule out pending writes and open writers.
 
 ### Tests
 
+- Added deterministic checks for the 45-second read deadline, partial SFTP packets, out-of-order replies, failed writes and unknown requests.
 - Added GUI checks for empty launch arguments and local SSHFS tests for reconnection and write protection. GitHub Actions runs the mount tests when FUSE is available.
 - Added SSHFS regression tests for startup, failed navigation, directory access and saved tabs during a stall.
